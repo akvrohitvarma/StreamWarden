@@ -3,6 +3,7 @@ const $$ = s => document.querySelectorAll(s);
 let currentPage = 'vod';
 let vodPage = 1, vodTotalPages = 1, vodCat = '*';
 let tvPage = 1, tvTotalPages = 1, tvGenre = '*';
+let searchPage = 1, searchTotalPages = 1, searchQuery = '';
 let detailPrev = 'vod';
 let detailStreamUrl = '';
 let detailFormat = 'mp4';
@@ -613,16 +614,25 @@ async function playTv(cmd, name) {
 }
 
 // ---- search ----
-async function doSearch() {
+async function doSearch(page) {
   const q = $('#search-input').value.trim();
   if (!q) return;
+  if (!page || q !== searchQuery) { page = 1; }
+  searchQuery = q;
+  searchPage = page;
   $('#search-list').innerHTML = '<div class="empty">Searching...</div>';
-  const r = await api(`/api/vod?cat=*&page=1&search=${encodeURIComponent(q)}`);
+  $('#search-pag').innerHTML = '';
+  const r = await api(`/api/vod?cat=*&page=${searchPage}&search=${encodeURIComponent(q)}`);
   if (!r.ok || !r.data || !r.data.data || !r.data.data.length) {
     $('#search-list').innerHTML = '<div class="empty">No results for "' + esc(q) + '"</div>';
     return;
   }
-  renderVodList(r.data.data, '#search-list');
+  const d = r.data;
+  const total = parseInt(d.total_items || 0);
+  const per = Math.max(parseInt(d.max_page_items || 14), 1);
+  searchTotalPages = Math.max(1, Math.ceil(total / per));
+  renderVodList(d.data, '#search-list');
+  renderPag('#search-pag', searchPage, searchTotalPages, p => doSearch(p));
 }
 
 // ---- downloads ----
