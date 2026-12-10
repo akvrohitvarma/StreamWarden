@@ -1,0 +1,27 @@
+.settings-form{max-width:620px;padding:0 24px 24px}
+.settings-form label{display:block;font-size:13px;font-weight:600;color:var(--text);margin-top:14px}
+.settings-form .hint{font-size:10px;color:var(--dim);margin-bottom:4px}
+.settings-form input,.settings-form select{width:100%;background:var(--input);color:var(--text);border:1px solid var(--border);padding:8px 12px;border-radius:6px;font-size:13px;outline:none;box-sizing:border-box}
+.settings-form input:focus,.settings-form select:focus{border-color:var(--accent)}
+.settings-form .btns{margin-top:20px;display:flex;gap:10px}
+.settings-form .section-title{font-size:15px;font-weight:700;color:var(--bright);margin-top:22px;margin-bottom:2px;padding-bottom:6px;border-bottom:1px solid var(--border)}
+.settings-form .section-title:first-child{margin-top:0}
+.settings-form .folder-row{display:flex;gap:8px;align-items:center}
+.settings-form .folder-row input{flex:1}
+.settings-form .folder-row .btn{flex-shrink:0;padding:8px 14px;font-size:12px}
+.settings-form .req-tag{display:inline-block;font-size:9px;color:#ff4d4d;font-weight:700;background:rgba(255,77,77,.12);padding:1px 5px;border-radius:3px;margin-left:6px;vertical-align:middle;letter-spacing:.3px}
+.settings-status{padding:4px 24px;font-size:12px}
+.config-io{display:flex;gap:10px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+.config-io .btn{font-size:12px;padding:7px 16px}
+.config-io input[type="file"]{display:none}
+.portal-form{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:16px;margin-top:12px}
+.portal-form label{display:block;font-size:12px;font-weight:600;color:var(--text);margin-top:8px}
+.portal-form label:first-child{margin-top:0}
+.portal-form input{width:100%;background:var(--input);color:var(--text);border:1px solid var(--border);padding:6px 10px;border-radius:5px;font-size:12px;outline:none;box-sizing:border-box;margin-top:2px}
+.portal-form .pf-actions{display:flex;gap:8px;margin-top:12px}
+.portal-list{margin-top:12px}
+.portal-item{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:10px 14px;margin-bottom:6px;display:flex;align-items:center;gap:10px}
+.portal-item.active{border-color:var(--accent)}
+.portal-item .pi-name{font-size:13px;font-weight:600;color:var(--bright);flex:1}
+.portal-item .pi-url{font-size:10px;color:var(--dim)}
+.portal-item .pi-actions{display:flex;gap:6px;flex-shrink:0}

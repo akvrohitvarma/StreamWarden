@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StreamWarden</title>
 <link rel="stylesheet" href="/static/style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.7/hls.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mpegts.js/1.7.3/mpegts.min.js"></script>
 </head>
 <body>
 <div id="sidebar">
@@ -12,11 +14,15 @@
   <div class="status" id="conn-status">● Connecting...</div>
   <nav>
     <a href="#" data-page="vod" class="active" onclick="nav('vod')"><span>VOD Library</span></a>
+    <a href="#" data-page="recent" onclick="nav('recent')"><span>Recently Added</span></a>
     <a href="#" data-page="tv" onclick="nav('tv')"><span>Live TV</span></a>
     <a href="#" data-page="search" onclick="nav('search')"><span>Search</span></a>
+    <a href="#" data-page="favorites" onclick="nav('favorites')"><span>Favorites</span></a>
+    <a href="#" data-page="history" onclick="nav('history')"><span>History</span></a>
     <a href="#" data-page="downloads" onclick="nav('downloads')"><span>Downloads</span></a>
     <a href="#" data-page="settings" onclick="nav('settings')"><span>Settings</span></a>
   </nav>
+  <div class="portal-switcher" id="portal-switcher"></div>
   <div class="user-info">
     <div class="name" id="user-name"></div>
     <div id="user-mac"></div>
@@ -35,13 +41,42 @@
     <div class="pagination" id="vod-pag"></div>
   </div>
 
+  <!-- Recently Added -->
+  <div class="page" id="page-recent">
+    <div class="header">
+      <h2 id="recent-title">Recently Added</h2>
+    </div>
+    <div class="content" id="recent-list"></div>
+    <div class="pagination" id="recent-pag"></div>
+  </div>
+
   <!-- Live TV -->
   <div class="page" id="page-tv">
     <div class="header">
       <h2 id="tv-title">Live TV</h2>
       <select id="tv-genre" onchange="tvGenreChange()"><option value="*">Loading...</option></select>
+      <input type="text" id="tv-search-input" placeholder="Search channels..." onkeydown="if(event.key==='Enter')doTvSearch()">
+      <button class="btn btn-accent btn-sm" onclick="doTvSearch()">Search</button>
+      <button class="btn btn-dim btn-sm" id="tv-clear-search" onclick="clearTvSearch()" style="display:none">Clear</button>
+      <div class="spacer"></div>
     </div>
-    <div class="content" id="tv-list"></div>
+    <div class="tv-split">
+      <!-- Channel List (left, scrollable) -->
+      <div class="tv-channels" id="tv-list"></div>
+      <!-- Player Panel (right, fixed) -->
+      <div class="tv-panel" id="tv-panel">
+        <div class="tv-panel-placeholder" id="tv-panel-placeholder">Click a channel to start watching</div>
+        <div class="tv-player-wrap" id="tv-player" style="display:none">
+          <video id="tv-video" playsinline controls></video>
+          <div class="tv-player-loading" id="tv-player-loading"></div>
+        </div>
+        <div class="tv-panel-info" id="tv-panel-info" style="display:none">
+          <div class="tp-ch-name" id="tp-ch-name"></div>
+          <div class="tp-epg-block" id="tp-epg-info"></div>
+          <button class="btn btn-err btn-sm" style="margin-top:12px" onclick="stopPlayer()">■ Stop</button>
+        </div>
+      </div>
+    </div>
     <div class="pagination" id="tv-pag"></div>
   </div>
 
@@ -56,12 +91,33 @@
     <div class="pagination" id="search-pag"></div>
   </div>
 
+  <!-- Favorites -->
+  <div class="page" id="page-favorites">
+    <div class="header">
+      <h2>Favorites</h2>
+      <div class="spacer"></div>
+      <button class="btn btn-dim btn-sm fav-tab active" data-fav="vod" onclick="switchFavTab('vod')">Movies & Shows</button>
+      <button class="btn btn-dim btn-sm fav-tab" data-fav="tv" onclick="switchFavTab('tv')">Live TV</button>
+    </div>
+    <div class="content" id="fav-list"></div>
+  </div>
+
+  <!-- History -->
+  <div class="page" id="page-history">
+    <div class="header">
+      <h2>Watch History</h2>
+      <div class="spacer"></div>
+      <button class="btn btn-dim btn-sm" onclick="clearHistory()">Clear All</button>
+    </div>
+    <div class="content" id="history-list"></div>
+  </div>
+
   <!-- Downloads -->
   <div class="page" id="page-downloads">
     <div class="header">
       <h2>Downloads</h2>
       <div class="spacer"></div>
-      <button class="btn btn-dim" onclick="loadDownloads()">Refresh</button>
+      <button class="btn btn-dim btn-sm" onclick="clearFinishedDownloads()">Clear Finished</button>
     </div>
     <div class="content" id="dl-list"></div>
   </div>
@@ -101,6 +157,6 @@
   </div>
 
 </div>
-<script src="/static/app.js"></script>
+<script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

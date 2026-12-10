@@ -1,0 +1,10 @@
+.history-card{background:var(--card);border-radius:8px;padding:12px 16px;margin-bottom:6px;display:flex;align-items:center;gap:12px;cursor:pointer;transition:.15s;border:1px solid transparent}
+.history-card:hover{background:var(--card-h);border-color:var(--border)}
+.history-card .h-poster{width:40px;height:56px;border-radius:4px;object-fit:cover;flex-shrink:0;background:var(--border)}
+.history-card .h-poster-ph{width:40px;height:56px;border-radius:4px;flex-shrink:0;background:var(--border);display:flex;align-items:center;justify-content:center;font-size:16px;color:var(--dim)}
+.history-card .h-info{flex:1;min-width:0}
+.history-card .h-title{font-size:14px;font-weight:600;color:var(--bright);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.history-card .h-meta{font-size:11px;color:var(--dim);margin-top:2px}
+.history-card .h-time{font-size:10px;color:var(--dim);flex-shrink:0;text-align:right;min-width:80px}
+.fav-tab{transition:.15s}
+.fav-tab.active{background:var(--accent);color:#fff}

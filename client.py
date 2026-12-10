@@ -13,6 +13,31 @@ APP_DIR = Path(__file__).resolve().parent
 _CONFIG_PATH_FILE = APP_DIR / ".streamwarden_path"
 DOWNLOAD_DIR = Path.home() / "Downloads" / "StreamWarden"
 
+_PORTAL_KEYS = {"portal_url", "mac", "serial", "device", "hw_version",
+                "image_version", "api_signature"}
+
+DEFAULT_PORTAL = {
+    "name": "",
+    "portal_url": "",
+    "mac": "00:1A:79:00:00:00",
+    "serial": "",
+    "device": "MAG250",
+    "hw_version": "1.7-BD-00",
+    "image_version": "216",
+    "api_signature": "262",
+    "favorites_vod": [],
+    "favorites_tv": [],
+    "history": [],
+}
+
+DEFAULT_CONFIG = {
+    "portals": [],
+    "active_portal": 0,
+    "download_dir": str(DOWNLOAD_DIR),
+    "vlc_path": "",
+    "encoder": "auto",
+}
+
 
 def _resolve_config_file():
     if _CONFIG_PATH_FILE.exists():
@@ -43,19 +68,6 @@ def set_config_path(new_dir):
     _CONFIG_PATH_FILE.write_text(str(new_file))
     return new_file
 
-DEFAULT_CONFIG = {
-    "portal_url": "",
-    "mac": "",
-    "serial": "",
-    "device": "MAG250",
-    "hw_version": "1.7-BD-00",
-    "image_version": "216",
-    "api_signature": "262",
-    "download_dir": str(DOWNLOAD_DIR),
-    "vlc_path": "",
-    "encoder": "auto",
-}
-
 
 def _detect_vlc():
     if platform.system() == "Darwin":
@@ -75,17 +87,41 @@ def _detect_vlc():
     return ""
 
 
+def _migrate_config(raw):
+    if "portals" in raw:
+        return raw
+    portal = dict(DEFAULT_PORTAL)
+    portal["name"] = "Default"
+    for k in _PORTAL_KEYS:
+        if k in raw:
+            portal[k] = raw[k]
+    cfg = dict(DEFAULT_CONFIG)
+    cfg["portals"] = [portal]
+    cfg["active_portal"] = 0
+    for k in ("download_dir", "vlc_path", "encoder"):
+        if k in raw:
+            cfg[k] = raw[k]
+    return cfg
+
+
 def load_config():
     cfg_file = _resolve_config_file()
     cfg_file.parent.mkdir(parents=True, exist_ok=True)
     if cfg_file.exists():
         try:
             with open(cfg_file) as f:
-                cfg = {**DEFAULT_CONFIG, **json.load(f)}
+                raw = json.load(f)
+            cfg = _migrate_config(raw)
         except (json.JSONDecodeError, IOError):
             cfg = dict(DEFAULT_CONFIG)
+            cfg["portals"] = [dict(DEFAULT_PORTAL, name="Default")]
     else:
         cfg = dict(DEFAULT_CONFIG)
+        cfg["portals"] = [dict(DEFAULT_PORTAL, name="Default")]
+    for p in cfg.get("portals", []):
+        for k, v in DEFAULT_PORTAL.items():
+            if k not in p:
+                p[k] = [] if isinstance(v, list) else v
     vlc = cfg.get("vlc_path", "")
     if not vlc or not Path(vlc).exists():
         cfg["vlc_path"] = _detect_vlc()
@@ -102,6 +138,31 @@ def save_config(cfg):
         json.dump(cfg, f, indent=2)
 
 
+def active_portal(cfg):
+    portals = cfg.get("portals", [])
+    idx = cfg.get("active_portal", 0)
+    if not portals:
+        p = dict(DEFAULT_PORTAL, name="Default")
+        cfg["portals"] = [p]
+        cfg["active_portal"] = 0
+        return p
+    if idx < 0 or idx >= len(portals):
+        idx = 0
+        cfg["active_portal"] = 0
+    return portals[idx]
+
+
+def flat_config(cfg):
+    portal = active_portal(cfg)
+    flat = {}
+    for k in _PORTAL_KEYS:
+        flat[k] = portal.get(k, DEFAULT_PORTAL.get(k, ""))
+    flat["download_dir"] = cfg.get("download_dir", str(DOWNLOAD_DIR))
+    flat["vlc_path"] = cfg.get("vlc_path", "")
+    flat["encoder"] = cfg.get("encoder", "auto")
+    return flat
+
+
 class StalkerClient:
     UA = (
         "Mozilla/5.0 (QtEmbedded; U; Linux; C) "
@@ -109,8 +170,8 @@ class StalkerClient:
         "MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
     )
 
-    def __init__(self, cfg):
-        self.cfg = cfg
+    def __init__(self, portal_cfg):
+        self.cfg = portal_cfg
         self.s = requests.Session()
         self.token = None
         self._setup()
@@ -119,7 +180,7 @@ class StalkerClient:
         portal = self.cfg.get("portal_url", "")
         if not portal:
             return
-        dev = self.cfg.get("device", "AuraHD9")
+        dev = self.cfg.get("device", "MAG250")
         self.s.headers.update({
             "User-Agent": self.UA,
             "X-User-Agent": f"Model: {dev}; Link: WiFi",
@@ -140,13 +201,23 @@ class StalkerClient:
     def api(self):
         return f"{self.cfg['portal_url']}/server/load.php"
 
-    def _call(self, params):
+    def _call(self, params, retries=2):
         params["JsHttpRequest"] = "1-xml"
         if self.token:
             self.s.headers["Authorization"] = f"Bearer {self.token}"
-        r = self.s.get(self.api, params=params, timeout=15)
-        r.raise_for_status()
-        return r.json().get("js", r.json())
+        last_err = None
+        for attempt in range(retries + 1):
+            try:
+                r = self.s.get(self.api, params=params, timeout=30)
+                r.raise_for_status()
+                return r.json().get("js", r.json())
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+                last_err = e
+                if attempt < retries:
+                    time.sleep(2)
+                    continue
+                raise
+        raise last_err
 
     def auth(self):
         self._setup()
@@ -156,7 +227,7 @@ class StalkerClient:
         rnd = hashlib.sha1(os.urandom(20)).hexdigest()
         mac = self.cfg.get("mac", "")
         sn = self.cfg.get("serial", "")
-        dev = self.cfg.get("device", "AuraHD9")
+        dev = self.cfg.get("device", "MAG250")
         metrics = json.dumps({"mac": mac, "sn": sn, "model": dev, "type": "STB", "uid": "", "random": rnd})
         ver = (
             "ImageDescription: 0.2.16-234; ImageDate: Fri Jan 15 15:20:44 EET 2016; "
@@ -178,10 +249,10 @@ class StalkerClient:
     def categories(self):
         return self._call({"type": "vod", "action": "get_categories"})
 
-    def vod_list(self, cat="*", page=1, search=None):
+    def vod_list(self, cat="*", page=1, search=None, sortby="added"):
         p = {"type": "vod", "action": "get_ordered_list", "movie_id": "0",
              "season_id": "0", "episode_id": "0", "category": str(cat),
-             "fav": "0", "sortby": "added", "hd": "0", "not_ended": "0", "p": str(page)}
+             "fav": "0", "sortby": sortby, "hd": "0", "not_ended": "0", "p": str(page)}
         if search:
             p["search"] = search
         return self._call(p)
@@ -215,11 +286,21 @@ class StalkerClient:
     def tv_genres(self):
         return self._call({"type": "itv", "action": "get_genres"})
 
-    def tv_channels(self, genre="*", page=1):
-        return self._call({"type": "itv", "action": "get_ordered_list", "genre": str(genre),
-                           "fav": "0", "sortby": "number", "p": str(page), "force_ch_link_check": ""})
+    def tv_channels(self, genre="*", page=1, search=None):
+        p = {"type": "itv", "action": "get_ordered_list", "genre": str(genre),
+             "fav": "0", "sortby": "number", "p": str(page), "force_ch_link_check": ""}
+        if search:
+            p["search"] = search
+        return self._call(p)
 
     def tv_link(self, cmd):
         r = self._call({"type": "itv", "action": "create_link", "cmd": cmd,
                         "series": "", "forced_storage": "", "disable_ad": "0", "force_ch_link_check": "0"})
         return r.get("cmd", "")
+
+    def short_epg(self, channel_id):
+        try:
+            return self._call({"type": "itv", "action": "get_short_epg",
+                                "id": str(channel_id), "size": "5"})
+        except Exception:
+            return {"data": []}

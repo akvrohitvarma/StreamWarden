@@ -1,0 +1,9 @@
+@media(max-width:768px){
+  #sidebar{width:56px;min-width:56px}
+  #sidebar .logo,#sidebar .status,#sidebar .user-info .name,#sidebar .user-info div:not(.name),#sidebar nav a span,.portal-switcher{display:none}
+  #sidebar nav a{text-align:center;padding:12px 0}
+  .detail-hero{flex-direction:column;align-items:center;text-align:center}
+  .detail-poster,.detail-poster-ph{width:120px;min-width:120px;height:172px}
+  .detail-grid{grid-template-columns:1fr;text-align:left}
+  .tv-player-wrap{border-radius:0}
+}

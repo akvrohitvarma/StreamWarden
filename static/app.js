@@ -2,8 +2,9 @@ const $ = s => document.querySelector(s);
 const $$ = s => document.querySelectorAll(s);
 let currentPage = 'vod';
 let vodPage = 1, vodTotalPages = 1, vodCat = '*';
-let tvPage = 1, tvTotalPages = 1, tvGenre = '*';
+let tvPage = 1, tvTotalPages = 1, tvGenre = '*', tvSearchQuery = '';
 let searchPage = 1, searchTotalPages = 1, searchQuery = '';
+let recentPage = 1, recentTotalPages = 1;
 let detailPrev = 'vod';
 let detailStreamUrl = '';
 let detailFormat = 'mp4';
@@ -11,7 +12,11 @@ let detailNativeFormat = 'mp4';
 let detailQuality = 'best';
 let detailMovieName = '';
 let detailMovieId = '';
+let detailMovieData = null;
 let dlPollTimer = null;
+let favVod = [], favTv = [];
+let favTab = 'vod';
+let epgVisible = false;
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
@@ -27,6 +32,9 @@ function nav(page) {
   $(`#page-${page}`).classList.add('active');
   $$('#sidebar nav a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
   if (page === 'downloads') loadDownloads();
+  if (page === 'favorites') loadFavorites();
+  if (page === 'history') loadHistory();
+  if (page === 'recent') loadRecent();
 }
 
 // ---- connect ----
@@ -43,11 +51,20 @@ async function connect() {
     let expLabel = rawExp;
     try {
       const d = new Date(rawExp + 'T00:00:00');
-      if (!isNaN(d)) expLabel = d.toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+      if (!isNaN(d)) {
+        expLabel = d.toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+        const now = new Date(); now.setHours(0,0,0,0);
+        const daysLeft = Math.ceil((d - now) / 86400000);
+        if (daysLeft > 0) expLabel += ` (${daysLeft} day${daysLeft !== 1 ? 's' : ''} left)`;
+        else if (daysLeft === 0) expLabel += ' (expires today)';
+        else expLabel += ' (expired)';
+      }
     } catch(e) {}
-    $('#user-exp').textContent = 'Expires on: ' + expLabel;
+    $('#user-exp').textContent = 'Expires: ' + expLabel;
     loadCategories();
     loadTvGenres();
+    loadFavoritesCache();
+    loadPortalSwitcher();
   } else {
     $('#conn-status').textContent = '● Failed: ' + (r.error || 'Unknown');
     $('#conn-status').className = 'status';
@@ -107,11 +124,12 @@ function renderVodList(items, target) {
     const posterHtml = posterSrc
       ? `<img class="card-poster" src="${posterSrc}" onerror="this.outerHTML='<div class=\\'card-poster-ph\\'>🎬</div>'" loading="lazy" />`
       : '<div class="card-poster-ph">🎬</div>';
+    const isFav = isVodFav(id);
     div.innerHTML = `${posterHtml}<div class="info"><div class="title">${esc(m.name || 'Untitled')}</div>
       <div class="meta">${esc(parts.join('  |  '))}</div></div>
-      <div class="actions"><button class="btn btn-accent">View</button></div>`;
+      <div class="actions"><button class="btn-fav ${isFav ? 'active' : ''}" onclick="event.stopPropagation();toggleFavVod(this,'${id}')" data-mid="${id}">★</button><button class="btn btn-accent">View</button></div>`;
     div.onclick = () => showDetail(id, div);
-    div.querySelector('button').onclick = (e) => { e.stopPropagation(); showDetail(id, div); };
+    div.querySelector('.btn-accent').onclick = (e) => { e.stopPropagation(); showDetail(id, div); };
     el.appendChild(div);
   });
 }
@@ -140,12 +158,31 @@ function renderPag(target, page, total, cb) {
   el.appendChild(next);
 }
 
+// ---- Recently Added ----
+async function loadRecent() {
+  $('#recent-list').innerHTML = '<div class="empty">Loading...</div>';
+  const r = await api(`/api/vod_recent?page=${recentPage}`);
+  if (!r.ok || !r.data || !r.data.data || !r.data.data.length) {
+    $('#recent-list').innerHTML = '<div class="empty">No recent additions.</div>';
+    $('#recent-pag').innerHTML = '';
+    return;
+  }
+  const d = r.data;
+  const total = parseInt(d.total_items || 0);
+  const per = Math.max(parseInt(d.max_page_items || 14), 1);
+  recentTotalPages = Math.max(1, Math.ceil(total / per));
+  $('#recent-title').textContent = `Recently Added (${total})`;
+  renderVodList(d.data, '#recent-list');
+  renderPag('#recent-pag', recentPage, recentTotalPages, p => { recentPage = p; loadRecent(); });
+}
+
 // ---- detail ----
 async function showDetail(mid, cardEl) {
   detailPrev = currentPage;
   let movie = {};
   try { movie = JSON.parse(cardEl.dataset.movie); } catch(e) {}
   detailStreamUrl = '';
+  detailMovieData = movie;
 
   $$('#main .page').forEach(p => p.classList.remove('active'));
   $('#page-detail').classList.add('active');
@@ -244,6 +281,14 @@ async function showDetail(mid, cardEl) {
   const actEl = $('#det-actions');
   actEl.innerHTML = '';
 
+  const btnFav = document.createElement('button');
+  btnFav.className = 'btn-fav btn-lg ' + (isVodFav(mid) ? 'active' : '');
+  btnFav.textContent = '★';
+  btnFav.style.fontSize = '24px';
+  btnFav.onclick = () => {
+    toggleFavVod(btnFav, mid);
+  };
+
   const btnPlay = document.createElement('button');
   btnPlay.className = 'btn btn-success btn-lg';
   btnPlay.textContent = '▶  Stream in VLC';
@@ -260,6 +305,7 @@ async function showDetail(mid, cardEl) {
   btnCopy.textContent = 'Copy URL';
   btnCopy.onclick = () => copyUrl();
 
+  actEl.appendChild(btnFav);
   actEl.appendChild(btnPlay);
   actEl.appendChild(btnDl);
   actEl.appendChild(btnCopy);
@@ -409,6 +455,7 @@ async function loadEpisodes(mid, seasonId, movie) {
       const url = await getEpisodeUrl(mid, seasonId, ep.id);
       if (url) {
         await post('/api/play', {url, name: showName + ' - ' + (ep.name || 'Episode')});
+        addHistory(mid, showName, movie, ep.name || 'Episode', ep.id);
         playBtn.textContent = '✓';
       } else { playBtn.textContent = '✗'; }
       setTimeout(() => playBtn.textContent = '▶', 2000);
@@ -485,7 +532,7 @@ async function renderEncoderInfo() {
     if (!r.ok) { el.style.display = 'none'; return; }
     const cfg = await api('/api/config');
     const currentEnc = (cfg.ok && cfg.config && cfg.config.encoder) ? cfg.config.encoder : 'libx264';
-    const enc = (r.encoders || []).find(e => e.id === currentEnc);
+    const enc = (r.encoders || r.hardware || []).find(e => e.id === currentEnc);
     const label = enc ? enc.name : currentEnc;
     el.style.display = 'block';
     el.innerHTML = `Encoder: <span class="enc-name">${esc(label)}</span> &nbsp;<span class="enc-hint">— Go to Settings to change encoder</span>`;
@@ -530,7 +577,10 @@ async function playStream(name) {
   if (!detailStreamUrl) return;
   $('#det-status').textContent = 'Opening VLC...'; $('#det-status').style.color = 'var(--warn)';
   const r = await post('/api/play', {url: detailStreamUrl, name});
-  if (r.player === 'vlc') { $('#det-status').textContent = 'VLC launched.'; $('#det-status').style.color = 'var(--success)'; }
+  if (r.player === 'vlc') {
+    $('#det-status').textContent = 'VLC launched.'; $('#det-status').style.color = 'var(--success)';
+    addHistory(detailMovieId, name, detailMovieData);
+  }
   else { $('#det-status').textContent = 'VLC not found. Copy the URL and open manually.'; $('#det-status').style.color = 'var(--err)'; }
 }
 
@@ -572,13 +622,17 @@ async function loadTvGenres() {
   loadTv();
 }
 
-function tvGenreChange() { tvGenre = $('#tv-genre').value; tvPage = 1; loadTv(); }
+function tvGenreChange() { tvGenre = $('#tv-genre').value; tvPage = 1; tvSearchQuery = ''; $('#tv-search-input').value = ''; $('#tv-clear-search').style.display = 'none'; loadTv(); }
 
 async function loadTv() {
   $('#tv-list').innerHTML = '<div class="empty">Loading...</div>';
-  const r = await api(`/api/tv?genre=${tvGenre}&page=${tvPage}`);
+  let url = `/api/tv?genre=${tvGenre}&page=${tvPage}`;
+  if (tvSearchQuery) url += `&search=${encodeURIComponent(tvSearchQuery)}`;
+  const r = await api(url);
   if (!r.ok || !r.data || !r.data.data || !r.data.data.length) {
-    $('#tv-list').innerHTML = '<div class="empty">No channels.</div>';
+    $('#tv-list').innerHTML = tvSearchQuery
+      ? '<div class="empty">No channels found for "' + esc(tvSearchQuery) + '"</div>'
+      : '<div class="empty">No channels.</div>';
     $('#tv-pag').innerHTML = '';
     return;
   }
@@ -586,24 +640,95 @@ async function loadTv() {
   const total = parseInt(d.total_items || 0);
   const per = Math.max(parseInt(d.max_page_items || 14), 1);
   tvTotalPages = Math.max(1, Math.ceil(total / per));
-  $('#tv-title').textContent = `Live TV (${total} channels)`;
+  $('#tv-title').textContent = tvSearchQuery
+    ? `Live TV — "${esc(tvSearchQuery)}" (${total})`
+    : `Live TV (${total} channels)`;
 
   const el = $('#tv-list');
   el.innerHTML = '';
   d.data.forEach(ch => {
     const div = document.createElement('div');
     div.className = 'card';
+    div.dataset.chId = ch.id || '';
+    const isFavCh = isTvFav(ch.id || ch.number || '');
     div.innerHTML = `<div class="ch-num">${esc(String(ch.number || ''))}</div>
-      <div class="info"><div class="title">${esc(ch.name || '?')}</div></div>
-      <div class="actions"></div>`;
-    const btn = document.createElement('button');
-    btn.className = 'btn btn-success';
-    btn.textContent = '▶ Play';
-    btn.onclick = () => playTv(ch.cmd || '', ch.name || 'Channel');
-    div.querySelector('.actions').appendChild(btn);
+      <div class="info"><div class="title">${esc(ch.name || '?')}</div><div class="epg-info" id="epg-${ch.id || ''}"></div></div>
+      <div class="actions">
+        <button class="btn-fav ${isFavCh ? 'active' : ''}" onclick="event.stopPropagation();toggleFavTv(this,'${esc(String(ch.id||''))}','${esc(ch.name||'')}','${esc(ch.cmd||'')}','${esc(String(ch.number||''))}')">★</button>
+        <button class="btn btn-success">▶ Play</button>
+      </div>`;
+    div.querySelector('.btn-success').onclick = () => playTv(ch.cmd || '', ch.name || 'Channel');
     el.appendChild(div);
   });
   renderPag('#tv-pag', tvPage, tvTotalPages, p => { tvPage = p; loadTv(); });
+  if (epgVisible) fetchEpgForPage(d.data);
+}
+
+function doTvSearch() {
+  const q = $('#tv-search-input').value.trim();
+  if (!q) return;
+  tvSearchQuery = q;
+  tvPage = 1;
+  $('#tv-clear-search').style.display = 'inline-block';
+  loadTv();
+}
+
+function clearTvSearch() {
+  tvSearchQuery = '';
+  tvPage = 1;
+  $('#tv-search-input').value = '';
+  $('#tv-clear-search').style.display = 'none';
+  loadTv();
+}
+
+async function toggleEpg() {
+  epgVisible = !epgVisible;
+  const btn = $('#tv-epg-toggle');
+  btn.textContent = epgVisible ? 'Hide EPG' : 'Show EPG';
+  if (epgVisible) {
+    const cards = $$('#tv-list .card');
+    const ids = Array.from(cards).map(c => c.dataset.chId).filter(Boolean);
+    for (const id of ids) {
+      const epgEl = $(`#epg-${id}`);
+      if (epgEl) epgEl.innerHTML = '<span class="epg-loading">Loading EPG...</span>';
+    }
+    for (const id of ids) {
+      fetchEpgForChannel(id);
+    }
+  } else {
+    $$('.epg-info').forEach(el => el.innerHTML = '');
+  }
+}
+
+async function fetchEpgForPage(channels) {
+  for (const ch of channels) {
+    if (ch.id) fetchEpgForChannel(ch.id);
+  }
+}
+
+async function fetchEpgForChannel(channelId) {
+  const epgEl = $(`#epg-${channelId}`);
+  if (!epgEl) return;
+  try {
+    const r = await api(`/api/epg/${channelId}`);
+    if (!r.ok || !r.programs || r.programs.length === 0) {
+      epgEl.innerHTML = '<span class="epg-next">No EPG data</span>';
+      return;
+    }
+    const now = r.programs[0];
+    const next = r.programs.length > 1 ? r.programs[1] : null;
+    let html = `<span class="epg-now">Now: ${esc(now.name)}`;
+    if (now.t_time && now.t_time_to) html += ` (${esc(now.t_time)}–${esc(now.t_time_to)})`;
+    html += '</span>';
+    if (next) {
+      html += `<br><span class="epg-next">Next: ${esc(next.name)}`;
+      if (next.t_time) html += ` (${esc(next.t_time)})`;
+      html += '</span>';
+    }
+    epgEl.innerHTML = html;
+  } catch(e) {
+    epgEl.innerHTML = '';
+  }
 }
 
 async function playTv(cmd, name) {
@@ -635,6 +760,193 @@ async function doSearch(page) {
   renderPag('#search-pag', searchPage, searchTotalPages, p => doSearch(p));
 }
 
+// ---- Favorites ----
+async function loadFavoritesCache() {
+  const r = await api('/api/favorites');
+  if (r.ok) {
+    favVod = r.vod || [];
+    favTv = r.tv || [];
+  }
+}
+
+function isVodFav(id) {
+  return favVod.some(f => String(f.id) === String(id));
+}
+
+function isTvFav(id) {
+  return favTv.some(f => String(f.id) === String(id));
+}
+
+async function toggleFavVod(btn, mid) {
+  const movie = detailMovieData || {};
+  const item = {
+    id: mid,
+    name: movie.name || '',
+    poster: movie.screenshot_uri || movie.cover_big || movie.logo || '',
+    is_series: movie.is_series || '0',
+    year: movie.year || '',
+    rating_imdb: movie.rating_imdb || '',
+  };
+  const r = await post('/api/favorites/toggle', {kind: 'vod', item});
+  if (r.ok) {
+    if (r.added) {
+      favVod.push(item);
+      btn.classList.add('active');
+    } else {
+      favVod = favVod.filter(f => String(f.id) !== String(mid));
+      btn.classList.remove('active');
+    }
+  }
+}
+
+async function toggleFavTv(btn, chId, chName, chCmd, chNum) {
+  const item = {id: chId, name: chName, cmd: chCmd, number: chNum};
+  const r = await post('/api/favorites/toggle', {kind: 'tv', item});
+  if (r.ok) {
+    if (r.added) {
+      favTv.push(item);
+      btn.classList.add('active');
+    } else {
+      favTv = favTv.filter(f => String(f.id) !== String(chId));
+      btn.classList.remove('active');
+    }
+  }
+}
+
+function switchFavTab(tab) {
+  favTab = tab;
+  $$('.fav-tab').forEach(b => b.classList.toggle('active', b.dataset.fav === tab));
+  loadFavorites();
+}
+
+async function loadFavorites() {
+  await loadFavoritesCache();
+  const el = $('#fav-list');
+  if (favTab === 'vod') {
+    if (favVod.length === 0) {
+      el.innerHTML = '<div class="empty">No favorites yet. Star movies or shows to see them here.</div>';
+      return;
+    }
+    el.innerHTML = '';
+    favVod.forEach(m => {
+      const div = document.createElement('div');
+      div.className = 'card';
+      div.dataset.movie = JSON.stringify(m);
+      const poster = m.poster || '';
+      const posterSrc = poster ? '/api/poster?path=' + encodeURIComponent(poster) : '';
+      const posterHtml = posterSrc
+        ? `<img class="card-poster" src="${posterSrc}" onerror="this.outerHTML='<div class=\\'card-poster-ph\\'>🎬</div>'" loading="lazy" />`
+        : '<div class="card-poster-ph">🎬</div>';
+      const parts = [];
+      if (m.year && m.year !== '0') parts.push(m.year);
+      if (m.rating_imdb && m.rating_imdb !== '0') parts.push('IMDb ' + m.rating_imdb);
+      if (m.is_series === '1' || m.is_series === 1) parts.push('📺 Series');
+      div.innerHTML = `${posterHtml}<div class="info"><div class="title">${esc(m.name || 'Untitled')}</div>
+        <div class="meta">${esc(parts.join('  |  '))}</div></div>
+        <div class="actions"><button class="btn-fav active" onclick="event.stopPropagation();removeFavVod(this,'${m.id}')">★</button><button class="btn btn-accent">View</button></div>`;
+      div.onclick = () => showDetail(m.id, div);
+      div.querySelector('.btn-accent').onclick = (e) => { e.stopPropagation(); showDetail(m.id, div); };
+      el.appendChild(div);
+    });
+  } else {
+    if (favTv.length === 0) {
+      el.innerHTML = '<div class="empty">No favorite channels yet. Star channels in Live TV.</div>';
+      return;
+    }
+    el.innerHTML = '';
+    favTv.forEach(ch => {
+      const div = document.createElement('div');
+      div.className = 'card';
+      div.innerHTML = `<div class="ch-num">${esc(String(ch.number || ''))}</div>
+        <div class="info"><div class="title">${esc(ch.name || '?')}</div></div>
+        <div class="actions">
+          <button class="btn-fav active" onclick="event.stopPropagation();removeFavTv(this,'${esc(String(ch.id||''))}')">★</button>
+          <button class="btn btn-success">▶ Play</button>
+        </div>`;
+      div.querySelector('.btn-success').onclick = () => playTv(ch.cmd || '', ch.name || 'Channel');
+      el.appendChild(div);
+    });
+  }
+}
+
+async function removeFavVod(btn, mid) {
+  const item = {id: mid};
+  const r = await post('/api/favorites/toggle', {kind: 'vod', item});
+  if (r.ok) {
+    favVod = favVod.filter(f => String(f.id) !== String(mid));
+    loadFavorites();
+  }
+}
+
+async function removeFavTv(btn, chId) {
+  const item = {id: chId};
+  const r = await post('/api/favorites/toggle', {kind: 'tv', item});
+  if (r.ok) {
+    favTv = favTv.filter(f => String(f.id) !== String(chId));
+    loadFavorites();
+  }
+}
+
+// ---- Watch History ----
+async function addHistory(mid, name, movieData, episodeName, episodeId) {
+  const entry = {
+    id: mid,
+    name: name || '',
+    poster: (movieData && (movieData.screenshot_uri || movieData.cover_big || movieData.logo)) || '',
+    is_series: (movieData && movieData.is_series) || '0',
+  };
+  if (episodeName) {
+    entry.episode_name = episodeName;
+    entry.episode_id = episodeId || '';
+  }
+  await post('/api/history', {entry});
+}
+
+function timeAgo(ts) {
+  const diff = Math.floor(Date.now() / 1000) - ts;
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+  if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+  if (diff < 604800) return Math.floor(diff / 86400) + 'd ago';
+  return new Date(ts * 1000).toLocaleDateString();
+}
+
+async function loadHistory() {
+  const r = await api('/api/history');
+  const el = $('#history-list');
+  if (!r.ok || !r.history || r.history.length === 0) {
+    el.innerHTML = '<div class="empty">No watch history yet. Play something to see it here.</div>';
+    return;
+  }
+  el.innerHTML = '';
+  r.history.forEach(h => {
+    const div = document.createElement('div');
+    div.className = 'history-card';
+    div.dataset.movie = JSON.stringify({id: h.id, name: h.name, screenshot_uri: h.poster, is_series: h.is_series});
+    const poster = h.poster || '';
+    const posterSrc = poster ? '/api/poster?path=' + encodeURIComponent(poster) : '';
+    const posterHtml = posterSrc
+      ? `<img class="h-poster" src="${posterSrc}" onerror="this.outerHTML='<div class=\\'h-poster-ph\\'>🎬</div>'" loading="lazy" />`
+      : '<div class="h-poster-ph">🎬</div>';
+    let subtitle = '';
+    if (h.episode_name) subtitle = h.episode_name;
+    div.innerHTML = `${posterHtml}
+      <div class="h-info"><div class="h-title">${esc(h.name || 'Untitled')}</div>
+      <div class="h-meta">${subtitle ? esc(subtitle) : (h.is_series === '1' ? '📺 Series' : 'Movie')}</div></div>
+      <div class="h-time">${timeAgo(h.timestamp || 0)}</div>
+      <div class="actions"><button class="btn btn-accent btn-sm">View</button></div>`;
+    div.onclick = () => showDetail(h.id, div);
+    div.querySelector('.btn-accent').onclick = (e) => { e.stopPropagation(); showDetail(h.id, div); };
+    el.appendChild(div);
+  });
+}
+
+async function clearHistory() {
+  if (!confirm('Clear all watch history?')) return;
+  await post('/api/history/clear', {});
+  loadHistory();
+}
+
 // ---- downloads ----
 function startDlPolling() {
   if (dlPollTimer) return;
@@ -657,6 +969,7 @@ async function loadDownloads() {
     const active = entries.filter(([,d]) => d.status === 'downloading' || d.status === 'transcoding' || d.status === 'muxing');
     const done = entries.filter(([,d]) => d.status === 'done');
     const errors = entries.filter(([,d]) => d.status.startsWith('error'));
+    const cancelled = entries.filter(([,d]) => d.status === 'cancelled');
 
     if (active.length > 0) {
       html += '<div class="dl-section-title">In Progress</div>';
@@ -681,6 +994,7 @@ async function loadDownloads() {
           ? `background:repeating-linear-gradient(90deg,${barColor} 0%,${barColor} 30%,var(--input) 30%,var(--input) 50%);animation:barPulse 1.5s ease-in-out infinite`
           : `background:${barColor};width:${pct}%`;
         html += `<div class="dl-active">
+          <div class="dl-actions"><button class="btn btn-err btn-sm" onclick="cancelDownload('${id}')">Cancel</button></div>
           <div class="dl-name">${esc(d.name)}</div>
           <div class="dl-bar-bg"><div class="dl-bar" style="${barStyle}"></div></div>
           <div class="dl-meta">${metaParts.join('')}</div>
@@ -692,8 +1006,20 @@ async function loadDownloads() {
       html += '<div class="dl-section-title">Failed</div>';
       errors.forEach(([id, d]) => {
         html += `<div class="dl-active" style="border-color:var(--err)">
+          <div class="dl-actions"><button class="btn btn-warn btn-sm" onclick="retryDownload('${id}')">Retry</button></div>
           <div class="dl-name">${esc(d.name)}</div>
           <div class="dl-meta" style="color:var(--err)"><span>${esc(d.status)}</span></div>
+        </div>`;
+      });
+    }
+
+    if (cancelled.length > 0) {
+      html += '<div class="dl-section-title">Cancelled</div>';
+      cancelled.forEach(([id, d]) => {
+        html += `<div class="dl-active" style="border-color:var(--dim)">
+          <div class="dl-actions"><button class="btn btn-warn btn-sm" onclick="retryDownload('${id}')">Retry</button></div>
+          <div class="dl-name">${esc(d.name)}</div>
+          <div class="dl-meta"><span style="color:var(--dim)">Cancelled</span></div>
         </div>`;
       });
     }
@@ -703,7 +1029,6 @@ async function loadDownloads() {
   if (r.ok && r.files.length > 0) {
     html += '<div class="dl-section-title">Completed</div>';
     r.files.forEach(f => {
-      const div = document.createElement('div');
       html += `<div class="card" data-path="${esc(f.path)}" data-name="${esc(f.name)}">
         <div class="info"><div class="title">${esc(f.name)}</div></div>
         <div class="dl-size">${f.size_mb} MB</div>
@@ -715,10 +1040,47 @@ async function loadDownloads() {
   el.innerHTML = html;
 }
 
+async function cancelDownload(dlId) {
+  await post(`/api/download/cancel/${dlId}`, {});
+  loadDownloads();
+}
+
+async function retryDownload(dlId) {
+  await post(`/api/download/retry/${dlId}`, {});
+  startDlPolling();
+  loadDownloads();
+}
+
+async function clearFinishedDownloads() {
+  await post('/api/download/clear', {});
+  loadDownloads();
+}
+
 function playFile(card) {
   const p = card.dataset.path;
   const n = card.dataset.name;
   post('/api/play', {url: p, name: n});
+}
+
+// ---- Portal Switcher ----
+async function loadPortalSwitcher() {
+  const r = await api('/api/portals');
+  if (!r.ok) return;
+  const el = $('#portal-switcher');
+  if (r.portals.length <= 1) {
+    el.innerHTML = '';
+    return;
+  }
+  let opts = '';
+  r.portals.forEach(p => {
+    opts += `<option value="${p.index}" ${p.active ? 'selected' : ''}>${esc(p.name)}</option>`;
+  });
+  el.innerHTML = `<div class="ps-label">Portal</div><select onchange="switchPortal(this.value)">${opts}</select>`;
+}
+
+async function switchPortal(idx) {
+  await post('/api/portals/switch', {index: parseInt(idx)});
+  window.location.reload();
 }
 
 // ---- settings ----
@@ -740,7 +1102,6 @@ async function loadSettings() {
     return `<option value="${val}" ${c.device===val?'selected':''}>${m}</option>`;
   }).join('');
 
-
   const req_tag = '<span class="req-tag">REQUIRED</span>';
   form.innerHTML = `
     <div class="section-title">Portal Connection</div>
@@ -749,8 +1110,8 @@ async function loadSettings() {
     <input id="set-portal_url" value="${esc(c.portal_url || '')}" placeholder="http://example.com/stalker_portal">
 
     <label>MAC Address ${req_tag}</label>
-    <div class="hint">Your device MAC address (from your provider)</div>
-    <input id="set-mac" value="${esc(c.mac || '')}" placeholder="00:1A:79:XX:XX:XX">
+    <div class="hint">Your device MAC address (from your provider). If this is your first time purchasing an IPTV subscription directly without using any streaming device like Firestick, Google TV, etc. — please use or tell the MAC address <strong>00:1A:79:00:00:00</strong> to your reseller.</div>
+    <input id="set-mac" value="${esc(c.mac || '')}" placeholder="00:1A:79:00:00:00">
 
     <div class="section-title">STB Configuration</div>
     <div class="hint" style="margin-top:4px;line-height:1.5">These values can be found in your STB Emu app: <strong>Settings → Profile</strong> (select your profile) <strong>→ STB Configuration</strong></div>
@@ -804,6 +1165,12 @@ async function loadSettings() {
       <button class="btn btn-dim" onclick="loadSettings()">Reset</button>
     </div>
 
+    <div class="section-title">Portals</div>
+    <div class="hint" style="margin-top:4px;line-height:1.5">Manage multiple IPTV portals. Each portal has its own credentials, favorites, and watch history.</div>
+    <div id="portal-manager"></div>
+    <button class="btn btn-accent btn-sm" style="margin-top:10px" onclick="showAddPortal()">+ Add Portal</button>
+    <div id="portal-add-form"></div>
+
     <div class="section-title">Configuration File</div>
     <div class="hint" style="margin-top:4px;line-height:1.5">Location of the config file on disk. Change this to store your config in a custom directory (e.g. a synced folder).</div>
     <div class="folder-row" style="margin-top:6px">
@@ -822,6 +1189,83 @@ async function loadSettings() {
 
   const cpRes = await api('/api/config_path');
   if (cpRes.ok) $('#config-path-display').value = cpRes.path;
+
+  loadPortalManager();
+}
+
+async function loadPortalManager() {
+  const r = await api('/api/portals');
+  if (!r.ok) return;
+  const el = $('#portal-manager');
+  if (!r.portals.length) {
+    el.innerHTML = '<div class="empty" style="padding:10px">No portals configured.</div>';
+    return;
+  }
+  el.innerHTML = '<div class="portal-list">' + r.portals.map(p => {
+    const isActive = p.active;
+    return `<div class="portal-item ${isActive ? 'active' : ''}">
+      <div style="flex:1">
+        <div class="pi-name">${esc(p.name)}${isActive ? ' <span style="color:var(--success);font-size:10px">● Active</span>' : ''}</div>
+        <div class="pi-url">${esc(p.portal_url || 'No URL set')}</div>
+      </div>
+      <div class="pi-actions">
+        ${!isActive ? `<button class="btn btn-accent btn-sm" onclick="switchPortalFromSettings(${p.index})">Switch</button>` : ''}
+        <button class="btn btn-err btn-sm" onclick="deletePortal(${p.index})">Delete</button>
+      </div>
+    </div>`;
+  }).join('') + '</div>';
+}
+
+function showAddPortal() {
+  const el = $('#portal-add-form');
+  if (el.innerHTML) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="portal-form">
+    <label>Portal Name</label>
+    <input id="new-portal-name" placeholder="My Portal">
+    <label>Portal URL</label>
+    <input id="new-portal-url" placeholder="http://example.com/stalker_portal">
+    <label>MAC Address</label>
+    <div class="hint">If purchasing IPTV directly without a streaming device, tell your reseller to use <strong>00:1A:79:00:00:00</strong></div>
+    <input id="new-portal-mac" placeholder="00:1A:79:00:00:00">
+    <div class="pf-actions">
+      <button class="btn btn-accent btn-sm" onclick="addPortal()">Add</button>
+      <button class="btn btn-dim btn-sm" onclick="$('#portal-add-form').innerHTML=''">Cancel</button>
+    </div>
+  </div>`;
+}
+
+async function addPortal() {
+  const name = $('#new-portal-name').value.trim();
+  const url = $('#new-portal-url').value.trim();
+  const mac = $('#new-portal-mac').value.trim();
+  if (!url) { alert('Portal URL is required.'); return; }
+  const r = await post('/api/portals', {name: name || 'Portal', portal_url: url, mac});
+  if (r.ok) {
+    $('#portal-add-form').innerHTML = '';
+    loadPortalManager();
+    loadPortalSwitcher();
+    $('#settings-status').textContent = 'Portal added.';
+    $('#settings-status').style.color = 'var(--success)';
+  }
+}
+
+async function switchPortalFromSettings(idx) {
+  await post('/api/portals/switch', {index: idx});
+  window.location.reload();
+}
+
+async function deletePortal(idx) {
+  if (!confirm('Delete this portal? Its favorites and history will be lost.')) return;
+  const r = await fetch(`/api/portals/${idx}`, {method: 'DELETE'});
+  const data = await r.json();
+  if (data.ok) {
+    loadPortalManager();
+    loadPortalSwitcher();
+    $('#settings-status').textContent = 'Portal deleted.';
+    $('#settings-status').style.color = 'var(--success)';
+  } else {
+    alert(data.error || 'Cannot delete portal.');
+  }
 }
 
 async function pickFolder() {

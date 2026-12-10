@@ -4,23 +4,22 @@
 import atexit
 import hashlib
 import json
-import logging
 import platform
 import re
 import subprocess
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
 import requests
-from flask import Flask, jsonify, request as req, send_from_directory
+from flask import Flask, Response, jsonify, request as req, send_from_directory
 
 from client import (
-    StalkerClient, load_config, save_config, DEFAULT_CONFIG, DOWNLOAD_DIR,
-    get_config_path, set_config_path,
+    StalkerClient, load_config, save_config, DEFAULT_PORTAL, DOWNLOAD_DIR,
+    get_config_path, set_config_path, active_portal, flat_config, _PORTAL_KEYS,
 )
 
-LOG = logging.getLogger("streamwarden")
 
 # ---------------------------------------------------------------------------
 # Tool detection
@@ -64,6 +63,8 @@ app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 
 downloads_in_progress = {}
 _child_procs = []
+_dl_procs = {}
+_dl_params = {}
 _caffeinate_proc = None
 
 
@@ -111,10 +112,14 @@ def _cleanup_children():
 atexit.register(_cleanup_children)
 
 
+def _portal():
+    return active_portal(config)
+
+
 def get_client():
     global client, profile_data
     if client is None:
-        client = StalkerClient(config)
+        client = StalkerClient(_portal())
         profile_data = client.auth()
     return client
 
@@ -132,11 +137,11 @@ def index():
 def api_connect():
     global client, profile_data
     try:
-        client = StalkerClient(config)
+        client = StalkerClient(_portal())
         profile_data = client.auth()
         return jsonify({"ok": True, "profile": {
             "fname": profile_data.get("fname", ""),
-            "mac": config.get("mac", ""),
+            "mac": _portal().get("mac", ""),
             "expire": profile_data.get("expire_billing_date", ""),
         }})
     except Exception as e:
@@ -156,8 +161,18 @@ def api_vod():
     cat = req.args.get("cat", "*")
     page = int(req.args.get("page", 1))
     search = req.args.get("search", "").strip() or None
+    sortby = req.args.get("sortby", "added")
     try:
-        return jsonify({"ok": True, "data": get_client().vod_list(cat, page, search)})
+        return jsonify({"ok": True, "data": get_client().vod_list(cat, page, search, sortby)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
+@app.route("/api/vod_recent")
+def api_vod_recent():
+    page = int(req.args.get("page", 1))
+    try:
+        return jsonify({"ok": True, "data": get_client().vod_list("*", page, sortby="added")})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
 
@@ -255,24 +270,16 @@ def api_probe():
             label = f"{h}p"
             if h >= 2160:
                 label = "4K (2160p)"
-                tier = "best"
             elif h >= 1080:
                 label = f"1080p {'(Full HD)' if h == 1080 else ''}"
-                tier = "best" if h > 1080 else "high"
             elif h >= 720:
                 label = "720p (HD)"
-                tier = "good"
             elif h >= 480:
                 label = "480p (SD)"
-                tier = "medium"
-            else:
-                label = f"{h}p"
-                tier = "low"
             qualities.append({
                 "format_id": fid, "height": h, "label": label.strip(),
                 "bitrate_kbps": int(tbr) if tbr else None,
                 "vcodec": vc.split(".")[0] if vc else "",
-                "tier": tier,
             })
         qualities.sort(key=lambda q: q["height"], reverse=True)
 
@@ -282,7 +289,7 @@ def api_probe():
                 qualities.append({
                     "format_id": "best", "height": h,
                     "label": f"{h}p (single stream)", "bitrate_kbps": int(info.get("tbr", 0)) or None,
-                    "vcodec": vcodec.split(".")[0], "tier": "best",
+                    "vcodec": vcodec.split(".")[0],
                 })
 
         subs = []
@@ -317,10 +324,33 @@ def api_tv_genres():
 def api_tv():
     genre = req.args.get("genre", "*")
     page = int(req.args.get("page", 1))
+    search = req.args.get("search", "").strip() or None
     try:
-        return jsonify({"ok": True, "data": get_client().tv_channels(genre, page)})
+        return jsonify({"ok": True, "data": get_client().tv_channels(genre, page, search)})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
+
+
+@app.route("/api/epg/<channel_id>")
+def api_epg(channel_id):
+    try:
+        data = get_client().short_epg(channel_id)
+        programs = []
+        raw = data if isinstance(data, list) else data.get("data", data)
+        if isinstance(raw, dict):
+            raw = raw.get("data", [])
+        if isinstance(raw, list):
+            for p in raw:
+                programs.append({
+                    "name": p.get("name", ""),
+                    "descr": p.get("descr", ""),
+                    "t_time": p.get("t_time", ""),
+                    "t_time_to": p.get("t_time_to", ""),
+                    "duration": p.get("duration", 0),
+                })
+        return jsonify({"ok": True, "programs": programs})
+    except Exception as e:
+        return jsonify({"ok": True, "programs": []})
 
 
 def _clean_cmd_url(cmd):
@@ -341,21 +371,99 @@ def _vlc_play(vlc_path, url, title="Stream"):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _probe_hevc(url):
+    try:
+        if ".m3u8" not in url:
+            return False
+        r = requests.get(url, timeout=10, allow_redirects=True, headers={
+            "User-Agent": "Mozilla/5.0 (QtEmbedded; U; Linux; C) "
+                          "AppleWebKit/533.3 (KHTML, like Gecko) "
+                          "MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
+        })
+        body = r.text
+        if "CODECS" in body:
+            return "hvc1" in body or "hev1" in body or "hevc" in body.lower()
+        base = url.rsplit("/", 1)[0]
+        master_url = base.rsplit("/", 1)[0] + "/index.m3u8"
+        if "?" in url:
+            master_url += "?" + url.split("?", 1)[1]
+        mr = requests.get(master_url, timeout=10, allow_redirects=True, headers={
+            "User-Agent": "Mozilla/5.0 (QtEmbedded; U; Linux; C) "
+                          "AppleWebKit/533.3 (KHTML, like Gecko) "
+                          "MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
+        })
+        return "hvc1" in mr.text or "hev1" in mr.text or "hevc" in mr.text.lower()
+    except Exception:
+        return False
+
+
 @app.route("/api/tv_play", methods=["POST"])
 def api_tv_play():
     cmd = req.json.get("cmd", "")
     name = req.json.get("name", "Channel")
+    use_vlc = req.json.get("vlc", False)
     try:
         url = _clean_cmd_url(get_client().tv_link(cmd))
         if not url:
             return jsonify({"ok": False, "error": "No stream URL"})
-        vlc = config.get("vlc_path", "")
-        if vlc and Path(vlc).exists():
-            _vlc_play(vlc, url, name)
-            return jsonify({"ok": True, "url": url, "player": "vlc"})
-        return jsonify({"ok": True, "url": url, "player": "none"})
+        if use_vlc:
+            vlc = config.get("vlc_path", "")
+            if vlc and Path(vlc).exists():
+                _vlc_play(vlc, url, name)
+                return jsonify({"ok": True, "url": url, "player": "vlc"})
+            return jsonify({"ok": True, "url": url, "player": "none"})
+        hevc = _probe_hevc(url)
+        return jsonify({"ok": True, "url": url, "player": "browser", "hevc": hevc})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
+
+
+@app.route("/api/stream_proxy")
+def api_stream_proxy():
+    import re as _re
+    url = req.args.get("url", "")
+    if not url:
+        return ("", 400)
+    try:
+        r = requests.get(url, stream=True, timeout=30, allow_redirects=True, headers={
+            "User-Agent": "Mozilla/5.0 (QtEmbedded; U; Linux; C) "
+                          "AppleWebKit/533.3 (KHTML, like Gecko) "
+                          "MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
+        })
+        ct = r.headers.get("Content-Type", "application/octet-stream")
+        is_m3u8 = ".m3u8" in url or "mpegurl" in ct.lower()
+        if is_m3u8:
+            body = r.text
+            base = url.rsplit("/", 1)[0] + "/"
+            def proxy_uri(uri):
+                if not uri.startswith("http"):
+                    uri = base + uri
+                return "/api/stream_proxy?url=" + requests.utils.quote(uri, safe=":/?&=@")
+            lines = []
+            for line in body.splitlines():
+                if line.startswith("#"):
+                    line = _re.sub(
+                        r'URI="([^"]+)"',
+                        lambda m: 'URI="' + proxy_uri(m.group(1)) + '"',
+                        line
+                    )
+                    lines.append(line)
+                elif line.strip():
+                    lines.append(proxy_uri(line.strip()))
+                else:
+                    lines.append(line)
+            return ("\n".join(lines), 200, {
+                "Content-Type": "application/vnd.apple.mpegurl",
+                "Access-Control-Allow-Origin": "*",
+            })
+        def generate():
+            for chunk in r.iter_content(chunk_size=65536):
+                if chunk:
+                    yield chunk
+        return Response(generate(), content_type=ct, headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return (str(e), 502)
+
 
 
 @app.route("/api/poster")
@@ -363,10 +471,10 @@ def api_poster():
     path = req.args.get("path", "")
     if not path:
         return ("", 404)
-    portal = config.get("portal_url", "")
-    if not portal:
+    portal_url = _portal().get("portal_url", "")
+    if not portal_url:
         return ("", 404)
-    base = portal.split("/stalker_portal")[0] if "/stalker_portal" in portal else portal.rsplit("/", 1)[0]
+    base = portal_url.split("/stalker_portal")[0] if "/stalker_portal" in portal_url else portal_url.rsplit("/", 1)[0]
     url = base + path if path.startswith("/") else base + "/" + path
     try:
         r = requests.get(url, timeout=10, stream=True)
@@ -394,6 +502,75 @@ def api_play():
         _vlc_play(vlc, url, name)
         return jsonify({"ok": True, "player": "vlc"})
     return jsonify({"ok": True, "player": "none", "url": url})
+
+
+# ---------------------------------------------------------------------------
+# Favorites
+# ---------------------------------------------------------------------------
+
+@app.route("/api/favorites")
+def api_favorites():
+    p = _portal()
+    return jsonify({
+        "ok": True,
+        "vod": p.get("favorites_vod", []),
+        "tv": p.get("favorites_tv", []),
+    })
+
+
+@app.route("/api/favorites/toggle", methods=["POST"])
+def api_favorites_toggle():
+    kind = req.json.get("kind", "vod")
+    item = req.json.get("item", {})
+    item_id = str(item.get("id", ""))
+    if not item_id:
+        return jsonify({"ok": False, "error": "No item ID"})
+    p = _portal()
+    key = "favorites_vod" if kind == "vod" else "favorites_tv"
+    favs = p.get(key, [])
+    existing = [f for f in favs if str(f.get("id", "")) == item_id]
+    if existing:
+        p[key] = [f for f in favs if str(f.get("id", "")) != item_id]
+        added = False
+    else:
+        p[key] = favs + [item]
+        added = True
+    save_config(config)
+    return jsonify({"ok": True, "added": added})
+
+
+# ---------------------------------------------------------------------------
+# Watch History
+# ---------------------------------------------------------------------------
+
+@app.route("/api/history")
+def api_history():
+    p = _portal()
+    return jsonify({"ok": True, "history": p.get("history", [])})
+
+
+@app.route("/api/history", methods=["POST"])
+def api_history_add():
+    entry = req.json.get("entry", {})
+    if not entry.get("id"):
+        return jsonify({"ok": False, "error": "No entry ID"})
+    entry["timestamp"] = int(time.time())
+    p = _portal()
+    history = p.get("history", [])
+    history = [h for h in history if str(h.get("id", "")) != str(entry["id"])
+               or h.get("episode_id", "") != entry.get("episode_id", "")]
+    history.insert(0, entry)
+    p["history"] = history[:100]
+    save_config(config)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/history/clear", methods=["POST"])
+def api_history_clear():
+    p = _portal()
+    p["history"] = []
+    save_config(config)
+    return jsonify({"ok": True})
 
 
 # ---------------------------------------------------------------------------
@@ -455,7 +632,7 @@ def api_download():
     fp = out_dir / f"{safe}.{ext}"
     ytdlp = _detect_ytdlp()
     ffmpeg = _detect_ffmpeg()
-    dl_id = hashlib.md5((url + fmt).encode()).hexdigest()[:8]
+    dl_id = hashlib.md5((url + fmt + str(time.time())).encode()).hexdigest()[:8]
 
     quality = req.json.get("quality", "best")
     if quality == "best":
@@ -464,6 +641,8 @@ def api_download():
         fmt_sel = f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best"
 
     sub_langs = req.json.get("subtitles", [])
+
+    _dl_params[dl_id] = {"url": url, "name": name, "format": fmt, "quality": quality, "subtitles": sub_langs}
 
     is_reencode = fmt == "mp4-compat"
     fmt_label = "MP4 (H.264)" if is_reencode else ext.upper()
@@ -532,11 +711,19 @@ def api_download():
                           "-o", str(raw_fp), url]
                 proc = subprocess.Popen(dl_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 _child_procs.append(proc)
+                _dl_procs[dl_id] = proc
                 for line in proc.stdout:
+                    if entry.get("status") == "cancelled":
+                        proc.terminate()
+                        break
                     _parse_dl_progress(line.strip(), entry)
                 proc.wait()
                 if proc in _child_procs:
                     _child_procs.remove(proc)
+                if entry.get("status") == "cancelled":
+                    _cleanup_dl_files(raw_fp, fp)
+                    _check_stop_caffeinate()
+                    return
                 if proc.returncode != 0:
                     entry["status"] = "error: download failed (exit " + str(proc.returncode) + ")"
                     _check_stop_caffeinate()
@@ -555,7 +742,11 @@ def api_download():
                           "-movflags", "+faststart", str(fp)]
                 ff_proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 _child_procs.append(ff_proc)
+                _dl_procs[dl_id] = ff_proc
                 for line in ff_proc.stdout:
+                    if entry.get("status") == "cancelled":
+                        ff_proc.terminate()
+                        break
                     line = line.strip()
                     if line.startswith("out_time_us="):
                         try:
@@ -572,6 +763,10 @@ def api_download():
                 if ff_proc in _child_procs:
                     _child_procs.remove(ff_proc)
 
+                if entry.get("status") == "cancelled":
+                    _cleanup_dl_files(raw_fp, fp)
+                    _check_stop_caffeinate()
+                    return
                 if ff_proc.returncode == 0:
                     entry["status"] = "done"
                     entry["percent"] = 100
@@ -597,7 +792,11 @@ def api_download():
                 dl_cmd.append(url)
                 proc = subprocess.Popen(dl_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 _child_procs.append(proc)
+                _dl_procs[dl_id] = proc
                 for line in proc.stdout:
+                    if entry.get("status") == "cancelled":
+                        proc.terminate()
+                        break
                     line = line.strip()
                     _parse_dl_progress(line, entry)
                     if "[Merger]" in line or "[ffmpeg]" in line:
@@ -606,6 +805,10 @@ def api_download():
                 proc.wait()
                 if proc in _child_procs:
                     _child_procs.remove(proc)
+                if entry.get("status") == "cancelled":
+                    _cleanup_dl_files(fp)
+                    _check_stop_caffeinate()
+                    return
                 if proc.returncode == 0:
                     entry["status"] = "done"
                     entry["percent"] = 100
@@ -620,10 +823,57 @@ def api_download():
         except Exception as e:
             entry["status"] = f"error: {e}"
         finally:
+            _dl_procs.pop(dl_id, None)
             _check_stop_caffeinate()
 
     threading.Thread(target=run, daemon=True).start()
     return jsonify({"ok": True, "id": dl_id, "path": str(fp)})
+
+
+def _cleanup_dl_files(*paths):
+    for p in paths:
+        try:
+            if Path(p).exists():
+                Path(p).unlink()
+        except OSError:
+            pass
+
+
+@app.route("/api/download/cancel/<dl_id>", methods=["POST"])
+def api_download_cancel(dl_id):
+    entry = downloads_in_progress.get(dl_id)
+    if not entry:
+        return jsonify({"ok": False, "error": "Not found"})
+    entry["status"] = "cancelled"
+    proc = _dl_procs.get(dl_id)
+    if proc:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    return jsonify({"ok": True})
+
+
+@app.route("/api/download/retry/<dl_id>", methods=["POST"])
+def api_download_retry(dl_id):
+    params = _dl_params.get(dl_id)
+    if not params:
+        return jsonify({"ok": False, "error": "No saved params for this download"})
+    downloads_in_progress.pop(dl_id, None)
+    _dl_params.pop(dl_id, None)
+    from flask import test_request_context
+    with app.test_request_context(json=params):
+        return api_download()
+
+
+@app.route("/api/download/clear", methods=["POST"])
+def api_download_clear():
+    to_remove = [k for k, v in downloads_in_progress.items()
+                 if v.get("status") in ("done", "cancelled") or v.get("status", "").startswith("error")]
+    for k in to_remove:
+        downloads_in_progress.pop(k, None)
+        _dl_params.pop(k, None)
+    return jsonify({"ok": True, "removed": len(to_remove)})
 
 
 def _check_stop_caffeinate():
@@ -654,16 +904,109 @@ def api_downloads_list():
     ]})
 
 
+# ---------------------------------------------------------------------------
+# Portals
+# ---------------------------------------------------------------------------
+
+@app.route("/api/portals")
+def api_portals():
+    portals = config.get("portals", [])
+    summary = []
+    for i, p in enumerate(portals):
+        summary.append({
+            "index": i,
+            "name": p.get("name", "") or f"Portal {i+1}",
+            "portal_url": p.get("portal_url", ""),
+            "mac": p.get("mac", ""),
+            "active": i == config.get("active_portal", 0),
+        })
+    return jsonify({"ok": True, "portals": summary, "active": config.get("active_portal", 0)})
+
+
+@app.route("/api/portals", methods=["POST"])
+def api_portals_add():
+    data = req.json or {}
+    portal = dict(DEFAULT_PORTAL)
+    for k in DEFAULT_PORTAL:
+        if k in data:
+            portal[k] = data[k]
+    if not portal["name"]:
+        portal["name"] = f"Portal {len(config.get('portals', [])) + 1}"
+    config.setdefault("portals", []).append(portal)
+    save_config(config)
+    return jsonify({"ok": True, "index": len(config["portals"]) - 1})
+
+
+@app.route("/api/portals/<int:idx>", methods=["PUT"])
+def api_portals_update(idx):
+    portals = config.get("portals", [])
+    if idx < 0 or idx >= len(portals):
+        return jsonify({"ok": False, "error": "Invalid portal index"})
+    data = req.json or {}
+    for k in DEFAULT_PORTAL:
+        if k in data and k not in ("favorites_vod", "favorites_tv", "history"):
+            portals[idx][k] = data[k]
+    save_config(config)
+    if idx == config.get("active_portal", 0):
+        global client, profile_data
+        client = None
+        profile_data = None
+    return jsonify({"ok": True})
+
+
+@app.route("/api/portals/<int:idx>", methods=["DELETE"])
+def api_portals_delete(idx):
+    global client, profile_data
+    portals = config.get("portals", [])
+    if len(portals) <= 1:
+        return jsonify({"ok": False, "error": "Cannot delete the last portal"})
+    if idx < 0 or idx >= len(portals):
+        return jsonify({"ok": False, "error": "Invalid portal index"})
+    portals.pop(idx)
+    if config.get("active_portal", 0) >= len(portals):
+        config["active_portal"] = 0
+    elif config.get("active_portal", 0) == idx:
+        config["active_portal"] = 0
+    elif config.get("active_portal", 0) > idx:
+        config["active_portal"] -= 1
+    client = None
+    profile_data = None
+    save_config(config)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/portals/switch", methods=["POST"])
+def api_portals_switch():
+    global client, profile_data
+    idx = req.json.get("index", 0)
+    portals = config.get("portals", [])
+    if idx < 0 or idx >= len(portals):
+        return jsonify({"ok": False, "error": "Invalid portal index"})
+    config["active_portal"] = idx
+    client = None
+    profile_data = None
+    save_config(config)
+    return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# Config (backward-compatible flat view)
+# ---------------------------------------------------------------------------
+
 @app.route("/api/config", methods=["GET"])
 def api_config_get():
-    return jsonify({"ok": True, "config": config})
+    return jsonify({"ok": True, "config": flat_config(config)})
 
 
 @app.route("/api/config", methods=["POST"])
 def api_config_set():
     global client, profile_data
     data = req.json
-    for k in DEFAULT_CONFIG:
+    portal = _portal()
+    for k in _PORTAL_KEYS:
+        if k in data:
+            portal[k] = data[k]
+    for k in ("download_dir", "vlc_path", "encoder"):
         if k in data:
             config[k] = data[k]
     save_config(config)
@@ -728,7 +1071,6 @@ def api_pick_folder():
 # ---------------------------------------------------------------------------
 
 def main():
-    logging.basicConfig(level=logging.WARNING)
     port = 7899
     url = f"http://localhost:{port}"
     print(f"\n  StreamWarden running at {url}\n")
