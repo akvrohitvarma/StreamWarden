@@ -24,18 +24,45 @@ function destroyPlayers() {
   video.load();
 }
 
-function tryHls(video, proxyUrl, loading, onFail) {
+function tryHls(video, proxyUrl, loading, onFail, onHevc) {
   if (typeof Hls === 'undefined' || !Hls.isSupported()) { onFail(); return; }
   hls = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60, liveSyncDurationCount: 3 });
   hls.loadSource(proxyUrl);
   hls.attachMedia(video);
-  hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); loading.style.display = 'none'; });
+  hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    const hevc = (hls.levels || []).some(l => {
+      const vc = (l.videoCodec || l.codec || '').toLowerCase();
+      return vc.startsWith('hvc1') || vc.startsWith('hev1');
+    });
+    if (hevc) {
+      hls.destroy(); hls = null;
+      onHevc();
+      return;
+    }
+    video.play().catch(() => {});
+    loading.style.display = 'none';
+  });
   hls.on(Hls.Events.ERROR, (_, data) => {
     if (data.fatal) {
       hls.destroy(); hls = null;
       onFail();
     }
   });
+}
+
+function playTranscoded(video, streamUrl, loading) {
+  const turl = '/api/stream_transcode?url=' + encodeURIComponent(streamUrl);
+  loading.innerHTML = '<div class="hevc-hint">Transcoding HEVC &rarr; H.264&hellip;</div>';
+  loading.style.display = 'block';
+  video.removeAttribute('src');
+  video.load();
+  video.src = turl;
+  video.addEventListener('playing', () => { loading.style.display = 'none'; }, {once: true});
+  video.addEventListener('error', () => {
+    loading.innerHTML = '<div class="hevc-hint">Transcode failed. Try the VLC button.</div>';
+    loading.style.display = 'block';
+  }, {once: true});
+  video.play().catch(() => {});
 }
 
 function tryMpegts(video, proxyUrl, loading, onFail) {
@@ -68,7 +95,7 @@ function tryNative(video, proxyUrl, loading) {
   }, {once: true});
 }
 
-export async function playInBrowser(streamUrl, channelName, channelId, isHevc) {
+export async function playInBrowser(streamUrl, channelName, channelId) {
   initPlayer();
   const wrap = $('#tv-player');
   const video = $('#tv-video');
@@ -79,38 +106,30 @@ export async function playInBrowser(streamUrl, channelName, channelId, isHevc) {
   if (placeholder) placeholder.style.display = 'none';
   wrap.style.display = 'block';
   if (panelInfo) panelInfo.style.display = 'block';
+  loading.textContent = 'Loading ' + channelName + '...';
+  loading.style.display = 'block';
   state.tvPlayerChannel = {name: channelName, id: channelId, url: streamUrl};
 
   destroyPlayers();
 
-  if (isHevc) {
-    loading.innerHTML = '<div class="hevc-hint">'
-      + '<strong>HEVC (H.265) channel</strong><br>'
-      + 'This codec is not supported in browsers.<br>'
-      + 'Use the <strong>VLC</strong> button to watch this channel.'
-      + '</div>';
-    loading.style.display = 'block';
+  const proxyUrl = '/api/stream_proxy?url=' + encodeURIComponent(streamUrl);
+  const isHls = streamUrl.includes('.m3u8');
+  const isTs = streamUrl.includes('.ts') || streamUrl.includes('/live/') || streamUrl.includes(':8080/');
+
+  const onHevc = () => playTranscoded(video, streamUrl, loading);
+
+  if (isHls) {
+    tryHls(video, proxyUrl, loading, () => {
+      tryMpegts(video, proxyUrl, loading, () => tryNative(video, proxyUrl, loading));
+    }, onHevc);
+  } else if (isTs) {
+    tryMpegts(video, proxyUrl, loading, () => {
+      tryHls(video, proxyUrl, loading, () => tryNative(video, proxyUrl, loading), onHevc);
+    });
   } else {
-    loading.textContent = 'Loading ' + channelName + '...';
-    loading.style.display = 'block';
-
-    const proxyUrl = '/api/stream_proxy?url=' + encodeURIComponent(streamUrl);
-    const isHls = streamUrl.includes('.m3u8');
-    const isTs = streamUrl.includes('.ts') || streamUrl.includes('/live/') || streamUrl.includes(':8080/');
-
-    if (isHls) {
-      tryHls(video, proxyUrl, loading, () => {
-        tryMpegts(video, proxyUrl, loading, () => tryNative(video, proxyUrl, loading));
-      });
-    } else if (isTs) {
-      tryMpegts(video, proxyUrl, loading, () => {
-        tryHls(video, proxyUrl, loading, () => tryNative(video, proxyUrl, loading));
-      });
-    } else {
-      tryHls(video, proxyUrl, loading, () => {
-        tryMpegts(video, proxyUrl, loading, () => tryNative(video, proxyUrl, loading));
-      });
-    }
+    tryHls(video, proxyUrl, loading, () => {
+      tryMpegts(video, proxyUrl, loading, () => tryNative(video, proxyUrl, loading));
+    }, onHevc);
   }
 
   $('#tp-ch-name').textContent = channelName;

@@ -79,7 +79,7 @@ export async function playTvChannel(cmd, name, channelId) {
     return;
   }
   if (r.url) {
-    playInBrowser(r.url, name, channelId, r.hevc || false);
+    playInBrowser(r.url, name, channelId);
   }
 }
 

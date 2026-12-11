@@ -371,32 +371,6 @@ def _vlc_play(vlc_path, url, title="Stream"):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def _probe_hevc(url):
-    try:
-        if ".m3u8" not in url:
-            return False
-        r = requests.get(url, timeout=10, allow_redirects=True, headers={
-            "User-Agent": "Mozilla/5.0 (QtEmbedded; U; Linux; C) "
-                          "AppleWebKit/533.3 (KHTML, like Gecko) "
-                          "MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
-        })
-        body = r.text
-        if "CODECS" in body:
-            return "hvc1" in body or "hev1" in body or "hevc" in body.lower()
-        base = url.rsplit("/", 1)[0]
-        master_url = base.rsplit("/", 1)[0] + "/index.m3u8"
-        if "?" in url:
-            master_url += "?" + url.split("?", 1)[1]
-        mr = requests.get(master_url, timeout=10, allow_redirects=True, headers={
-            "User-Agent": "Mozilla/5.0 (QtEmbedded; U; Linux; C) "
-                          "AppleWebKit/533.3 (KHTML, like Gecko) "
-                          "MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
-        })
-        return "hvc1" in mr.text or "hev1" in mr.text or "hevc" in mr.text.lower()
-    except Exception:
-        return False
-
-
 @app.route("/api/tv_play", methods=["POST"])
 def api_tv_play():
     cmd = req.json.get("cmd", "")
@@ -412,8 +386,7 @@ def api_tv_play():
                 _vlc_play(vlc, url, name)
                 return jsonify({"ok": True, "url": url, "player": "vlc"})
             return jsonify({"ok": True, "url": url, "player": "none"})
-        hevc = _probe_hevc(url)
-        return jsonify({"ok": True, "url": url, "player": "browser", "hevc": hevc})
+        return jsonify({"ok": True, "url": url, "player": "browser"})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
 
@@ -438,7 +411,7 @@ def api_stream_proxy():
             def proxy_uri(uri):
                 if not uri.startswith("http"):
                     uri = base + uri
-                return "/api/stream_proxy?url=" + requests.utils.quote(uri, safe=":/?&=@")
+                return "/api/stream_proxy?url=" + requests.utils.quote(uri, safe="")
             lines = []
             for line in body.splitlines():
                 if line.startswith("#"):
@@ -463,6 +436,65 @@ def api_stream_proxy():
         return Response(generate(), content_type=ct, headers={"Access-Control-Allow-Origin": "*"})
     except Exception as e:
         return (str(e), 502)
+
+
+_STB_UA = ("Mozilla/5.0 (QtEmbedded; U; Linux; C) "
+           "AppleWebKit/533.3 (KHTML, like Gecko) "
+           "MAG200 stbapp ver: 2 rev: 250 Safari/533.3")
+
+
+@app.route("/api/stream_transcode")
+def api_stream_transcode():
+    url = req.args.get("url", "")
+    if not url:
+        return ("", 400)
+    ffmpeg = _detect_ffmpeg()
+    hw = _has_hw_encoder(ffmpeg)
+    if hw:
+        venc = ["-c:v", hw, "-b:v", "4000k", "-realtime", "1"]
+    else:
+        venc = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-b:v", "4000k"]
+    cmd = [
+        ffmpeg, "-hide_banner", "-loglevel", "warning",
+        "-user_agent", _STB_UA,
+        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+        "-allowed_extensions", "ALL",
+        "-extension_picky", "0",
+        "-fflags", "nobuffer", "-flags", "low_delay",
+        "-i", url,
+        *venc,
+        "-c:a", "aac", "-ac", "2", "-b:a", "128k",
+        "-f", "mp4",
+        "-movflags", "frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset",
+        "-frag_duration", "500000",
+        "pipe:1",
+    ]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except Exception as e:
+        return (str(e), 502)
+
+    def _drain_err(p):
+        for line in iter(p.stderr.readline, b""):
+            print("[transcode] " + line.decode("utf-8", "replace").rstrip(), flush=True)
+
+    threading.Thread(target=_drain_err, args=(proc,), daemon=True).start()
+
+    def generate():
+        try:
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    return Response(generate(), content_type="video/mp4",
+                    headers={"Access-Control-Allow-Origin": "*"})
 
 
 
@@ -1075,7 +1107,7 @@ def main():
     url = f"http://localhost:{port}"
     print(f"\n  StreamWarden running at {url}\n")
     threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False)
+    app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False, threaded=True)
 
 
 if __name__ == "__main__":
