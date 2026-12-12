@@ -5,6 +5,15 @@
   --success:#00b894;--warn:#fdcb6e;--err:#e74c3c;--border:#2a2a2a;--input:#1a1a1a;
   --fav:#f39c12;
 }
+:root[data-theme="light"]{
+  --bg:#ffffff;--sidebar:#fafbfc;--card:#ffffff;--card-h:#f2f4f7;
+  --accent:#6c5ce7;--accent-h:#5a4bd4;--text:#1b1b1f;--dim:#6b6b74;--bright:#000;
+  --success:#00976f;--warn:#b07d00;--err:#d63a2b;--border:#e7e9ee;--input:#f5f6f8;
+  --fav:#d98700;
+}
+:root[data-theme="light"] .card{border-color:var(--border)}
+:root[data-theme="light"] #sidebar{box-shadow:1px 0 0 var(--border)}
+:root[data-theme="light"] .toast{box-shadow:0 6px 24px rgba(0,0,0,.12)}
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--text);display:flex;height:100vh;overflow:hidden}
 .btn{padding:8px 16px;border:none;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;transition:.15s;color:#fff}
 .btn-sm{padding:6px 12px;font-size:12px}
@@ -17,4 +26,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .btn-fav{background:transparent;border:none;cursor:pointer;font-size:18px;padding:4px;line-height:1;color:var(--dim);transition:.15s}
 .btn-fav:hover{color:var(--fav)}.btn-fav.active{color:var(--fav)}
 .empty{text-align:center;color:var(--dim);padding:60px 20px;font-size:14px}
+.conn-error{max-width:420px;margin:60px auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px}
+.conn-error-icon{font-size:40px;opacity:.9}
+.conn-error-title{font-size:18px;font-weight:700;color:var(--bright)}
+.conn-error-msg{font-size:13px;color:var(--text);line-height:1.5}
+.conn-error-detail{font-size:11px;color:var(--err);word-break:break-word}
+.conn-error-actions{display:flex;gap:10px;margin-top:8px}
 @keyframes barPulse{0%{opacity:.6}50%{opacity:1}100%{opacity:.6}}

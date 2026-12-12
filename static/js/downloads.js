@@ -1,14 +1,41 @@
-import { $, api, post, esc } from './utils.js';
+import { $, api, post, esc, toast } from './utils.js';
 import { state } from './state.js';
 
+let _activeDl = {};
+
+function _notifyDone(name) {
+  toast('Download complete: ' + name, 'success', 5000);
+  try {
+    if (window.Notification && Notification.permission === 'granted') {
+      new Notification('StreamWarden', { body: 'Download complete: ' + name });
+    }
+  } catch (e) {}
+}
+
 export function startDlPolling() {
+  try {
+    if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
+  } catch (e) {}
   if (state.dlPollTimer) return;
   state.dlPollTimer = setInterval(async () => {
     if (state.currentPage === 'downloads') await loadDownloads();
     const st = await api('/api/download_status');
     if (!st.ok) return;
-    const active = Object.values(st.downloads).filter(d => d.status === 'downloading' || d.status === 'transcoding' || d.status === 'muxing');
-    if (active.length === 0) { clearInterval(state.dlPollTimer); state.dlPollTimer = null; }
+    const entries = Object.entries(st.downloads);
+    const isActive = d => d.status === 'downloading' || d.status === 'transcoding' || d.status === 'muxing';
+    const nowActive = {};
+    entries.forEach(([id, d]) => { if (isActive(d)) nowActive[id] = d.name; });
+    // anything that was active last tick and isn't now (and didn't error/cancel) = completed
+    for (const id in _activeDl) {
+      if (!nowActive[id]) {
+        const d = st.downloads[id];
+        if (!d || (!d.status.startsWith('error') && d.status !== 'cancelled')) {
+          _notifyDone(_activeDl[id]);
+        }
+      }
+    }
+    _activeDl = nowActive;
+    if (Object.keys(nowActive).length === 0) { clearInterval(state.dlPollTimer); state.dlPollTimer = null; }
   }, 1500);
 }
 
@@ -78,7 +105,10 @@ export async function loadDownloads() {
       html += `<div class="card" data-path="${esc(f.path)}" data-name="${esc(f.name)}">
         <div class="info"><div class="title">${esc(f.name)}</div></div>
         <div class="dl-size">${f.size_mb} MB</div>
-        <div class="actions"><button class="btn btn-success" data-action="play-file">▶ Play</button></div></div>`;
+        <div class="actions">
+          <button class="btn btn-success btn-sm" data-action="play-file" title="Play file">▶ Play</button>
+          <button class="btn btn-dim btn-sm" data-action="reveal-file" title="Reveal in Finder">📂</button>
+        </div></div>`;
     });
   }
 
@@ -94,6 +124,13 @@ export async function loadDownloads() {
   el.querySelectorAll('[data-action="play-file"]').forEach(btn => {
     const card = btn.closest('.card');
     btn.addEventListener('click', () => post('/api/play', {url: card.dataset.path, name: card.dataset.name}));
+  });
+  el.querySelectorAll('[data-action="reveal-file"]').forEach(btn => {
+    const card = btn.closest('.card');
+    btn.addEventListener('click', async () => {
+      const r = await post('/api/download/reveal', {path: card.dataset.path});
+      if (!r.ok) toast(r.error || 'Could not reveal file', 'error');
+    });
   });
 }
 

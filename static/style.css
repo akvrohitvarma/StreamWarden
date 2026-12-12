@@ -1,4 +1,4 @@
-@import url('css/base.css');
+ @import url('css/base.css');
 @import url('css/layout.css');
 @import url('css/cards.css');
 @import url('css/detail.css');
@@ -6,5 +6,8 @@
 @import url('css/epg.css');
 @import url('css/favorites.css');
 @import url('css/player.css');
+@import url('css/toast.css');
+@import url('css/skeleton.css');
+@import url('css/modal.css');
 @import url('css/settings.css');
 @import url('css/responsive.css');

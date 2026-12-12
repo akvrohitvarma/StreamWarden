@@ -1,7 +1,8 @@
-import { $, api, esc, renderPag } from './utils.js';
+import { $, api, esc, renderPag, skeletonList } from './utils.js';
 import { state } from './state.js';
 import { isVodFav } from './favorites.js';
 import { showDetail } from './detail.js';
+import { playTvChannel, playTvVlc } from './tv.js';
 
 export function renderVodList(items, target) {
   const el = $(target);
@@ -24,7 +25,7 @@ export function renderVodList(items, target) {
     const isFav = isVodFav(id);
     div.innerHTML = `${posterHtml}<div class="info"><div class="title">${esc(m.name || 'Untitled')}</div>
       <div class="meta">${esc(parts.join('  |  '))}</div></div>
-      <div class="actions"><button class="btn-fav ${isFav ? 'active' : ''}" data-action="fav-vod" data-mid="${id}">★</button><button class="btn btn-accent" data-action="view">View</button></div>`;
+      <div class="actions"><button class="btn-fav ${isFav ? 'active' : ''}" data-action="fav-vod" data-mid="${id}" title="${isFav ? 'Remove from favorites' : 'Add to favorites'}">★</button><button class="btn btn-accent" data-action="view" title="View details">View</button></div>`;
     div.addEventListener('click', () => showDetail(id, div));
     div.querySelector('[data-action="view"]').addEventListener('click', e => { e.stopPropagation(); showDetail(id, div); });
     div.querySelector('[data-action="fav-vod"]').addEventListener('click', async e => {
@@ -53,9 +54,16 @@ export function vodCatChange() {
   loadVod();
 }
 
+export function vodSortChange() {
+  state.vodSort = $('#vod-sort').value;
+  state.vodPage = 1;
+  loadVod();
+}
+
 export async function loadVod() {
-  $('#vod-list').innerHTML = '<div class="empty">Loading...</div>';
-  const r = await api(`/api/vod?cat=${state.vodCat}&page=${state.vodPage}`);
+  $('#vod-list').innerHTML = skeletonList();
+  const sort = state.vodSort || 'added';
+  const r = await api(`/api/vod?cat=${state.vodCat}&page=${state.vodPage}&sortby=${sort}`);
   if (!r.ok || !r.data || !r.data.data || !r.data.data.length) {
     $('#vod-list').innerHTML = '<div class="empty">No results.</div>';
     $('#vod-pag').innerHTML = '';
@@ -71,7 +79,7 @@ export async function loadVod() {
 }
 
 export async function loadRecent() {
-  $('#recent-list').innerHTML = '<div class="empty">Loading...</div>';
+  $('#recent-list').innerHTML = skeletonList();
   const r = await api(`/api/vod_recent?page=${state.recentPage}`);
   if (!r.ok || !r.data || !r.data.data || !r.data.data.length) {
     $('#recent-list').innerHTML = '<div class="empty">No recent additions.</div>';
@@ -87,23 +95,72 @@ export async function loadRecent() {
   renderPag('#recent-pag', state.recentPage, state.recentTotalPages, p => { state.recentPage = p; loadRecent(); });
 }
 
+function buildTvSearchCard(ch) {
+  const div = document.createElement('div');
+  div.className = 'card';
+  div.innerHTML = `<div class="ch-num">${esc(String(ch.number || ''))}</div>
+    <div class="info"><div class="title">${esc(ch.name || '?')}</div></div>
+    <div class="actions">
+      <button class="btn btn-success btn-sm" data-action="play-tv" title="Play in browser">▶ Play</button>
+      <button class="btn btn-dim btn-sm" data-action="vlc-tv" title="Open in VLC">VLC</button>
+    </div>`;
+  div.querySelector('[data-action="play-tv"]').addEventListener('click', () => {
+    if (window.nav) window.nav('tv');
+    playTvChannel(ch.cmd || '', ch.name || 'Channel', ch.id);
+  });
+  div.querySelector('[data-action="vlc-tv"]').addEventListener('click', e => {
+    e.stopPropagation();
+    playTvVlc(ch.cmd || '', ch.name || 'Channel');
+  });
+  return div;
+}
+
 export async function doSearch(page) {
   const q = $('#search-input').value.trim();
   if (!q) return;
   if (!page || q !== state.searchQuery) { page = 1; }
   state.searchQuery = q;
   state.searchPage = page;
-  $('#search-list').innerHTML = '<div class="empty">Searching...</div>';
+  $('#search-list').innerHTML = skeletonList();
   $('#search-pag').innerHTML = '';
-  const r = await api(`/api/vod?cat=*&page=${state.searchPage}&search=${encodeURIComponent(q)}`);
-  if (!r.ok || !r.data || !r.data.data || !r.data.data.length) {
+
+  const [vodR, tvR] = await Promise.all([
+    api(`/api/vod?cat=*&page=${state.searchPage}&search=${encodeURIComponent(q)}`),
+    page === 1 ? api(`/api/tv?genre=*&page=1&search=${encodeURIComponent(q)}`) : Promise.resolve(null),
+  ]);
+
+  const vodItems = (vodR && vodR.ok && vodR.data && vodR.data.data) ? vodR.data.data : [];
+  const tvItems = (tvR && tvR.ok && tvR.data && tvR.data.data) ? tvR.data.data : [];
+
+  if (!vodItems.length && !tvItems.length) {
     $('#search-list').innerHTML = '<div class="empty">No results for "' + esc(q) + '"</div>';
     return;
   }
-  const d = r.data;
-  const total = parseInt(d.total_items || 0);
-  const per = Math.max(parseInt(d.max_page_items || 14), 1);
-  state.searchTotalPages = Math.max(1, Math.ceil(total / per));
-  renderVodList(d.data, '#search-list');
-  renderPag('#search-pag', state.searchPage, state.searchTotalPages, p => doSearch(p));
+
+  const host = $('#search-list');
+  host.innerHTML = '';
+
+  if (vodItems.length) {
+    const d = vodR.data;
+    const total = parseInt(d.total_items || 0);
+    const per = Math.max(parseInt(d.max_page_items || 14), 1);
+    state.searchTotalPages = Math.max(1, Math.ceil(total / per));
+    const head = document.createElement('div');
+    head.className = 'search-section';
+    head.textContent = `Movies & Shows (${total})`;
+    host.appendChild(head);
+    const vodWrap = document.createElement('div');
+    vodWrap.id = 'search-vod';
+    host.appendChild(vodWrap);
+    renderVodList(vodItems, '#search-vod');
+    renderPag('#search-pag', state.searchPage, state.searchTotalPages, p => doSearch(p));
+  }
+
+  if (tvItems.length) {
+    const head = document.createElement('div');
+    head.className = 'search-section';
+    head.textContent = `Live TV (${tvItems.length})`;
+    host.appendChild(head);
+    tvItems.forEach(ch => host.appendChild(buildTvSearchCard(ch)));
+  }
 }

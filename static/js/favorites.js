@@ -111,16 +111,23 @@ export async function loadFavorites() {
       div.innerHTML = `<div class="ch-num">${esc(String(ch.number || ''))}</div>
         <div class="info"><div class="title">${esc(ch.name || '?')}</div></div>
         <div class="actions">
-          <button class="btn-fav active" data-action="unfav-tv" data-chid="${esc(String(ch.id||''))}">★</button>
-          <button class="btn btn-success" data-action="play-tv">▶ Play</button>
+          <button class="btn-fav active" data-action="unfav-tv" data-chid="${esc(String(ch.id||''))}" title="Remove from favorites">★</button>
+          <button class="btn btn-success btn-sm" data-action="play-tv" title="Play in browser">▶ Play</button>
+          <button class="btn btn-dim btn-sm" data-action="vlc-tv" title="Open in VLC">VLC</button>
         </div>`;
       div.querySelector('[data-action="unfav-tv"]').addEventListener('click', async e => {
         e.stopPropagation();
         await removeFavTv(e.currentTarget, ch.id);
       });
       div.querySelector('[data-action="play-tv"]').addEventListener('click', async () => {
+        if (window.nav) window.nav('tv');
         const { playTvChannel } = await import('./tv.js');
         playTvChannel(ch.cmd || '', ch.name || 'Channel', ch.id);
+      });
+      div.querySelector('[data-action="vlc-tv"]').addEventListener('click', async e => {
+        e.stopPropagation();
+        const { playTvVlc } = await import('./tv.js');
+        playTvVlc(ch.cmd || '', ch.name || 'Channel');
       });
       el.appendChild(div);
     });

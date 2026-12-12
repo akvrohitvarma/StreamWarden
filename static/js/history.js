@@ -1,4 +1,4 @@
-import { $, api, post, esc, timeAgo } from './utils.js';
+import { $, api, post, esc, timeAgo, confirmModal } from './utils.js';
 
 export async function addHistory(mid, name, movieData, episodeName, episodeId) {
   const entry = {
@@ -52,7 +52,7 @@ export async function loadHistory() {
 }
 
 export async function clearHistory() {
-  if (!confirm('Clear all watch history?')) return;
+  if (!(await confirmModal('Clear all watch history?', { title: 'Clear History', okLabel: 'Clear All' }))) return;
   await post('/api/history/clear', {});
   loadHistory();
 }

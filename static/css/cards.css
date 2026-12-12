@@ -1,5 +1,8 @@
 .card{background:var(--card);border-radius:8px;padding:12px 16px;margin-bottom:6px;display:flex;align-items:center;gap:12px;cursor:pointer;transition:.15s;border:1px solid transparent}
 .card:hover{background:var(--card-h);border-color:var(--border)}
+.card.playing{border-color:var(--accent);background:var(--card-h)}
+.card.playing .title{color:var(--accent)}
+.card.playing .ch-num::after{content:' ●';color:var(--success);font-size:10px}
 .card .card-poster{width:40px;height:56px;border-radius:4px;object-fit:cover;flex-shrink:0;background:var(--border)}
 .card .card-poster-ph{width:40px;height:56px;border-radius:4px;flex-shrink:0;background:var(--border);display:flex;align-items:center;justify-content:center;font-size:16px;color:var(--dim)}
 .card .info{flex:1;min-width:0}
@@ -7,3 +10,5 @@
 .card .meta{font-size:11px;color:var(--dim);margin-top:2px}
 .card .actions{display:flex;gap:6px;flex-shrink:0}
 .ch-num{color:var(--accent);font-size:12px;font-weight:600;min-width:50px;text-align:right}
+.search-section{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--dim);margin:16px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--border)}
+.search-section:first-child{margin-top:0}

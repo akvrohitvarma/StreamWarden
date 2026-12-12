@@ -139,10 +139,19 @@ def api_connect():
     try:
         client = StalkerClient(_portal())
         profile_data = client.auth()
+        billing = (profile_data.get("expire_billing_date", "") or "").split(" ")[0]
+        end_date = ""
+        try:
+            info = client.account_info()
+            if isinstance(info, dict):
+                end_date = info.get("end_date") or ""
+        except Exception:
+            pass
         return jsonify({"ok": True, "profile": {
             "fname": profile_data.get("fname", ""),
             "mac": _portal().get("mac", ""),
-            "expire": profile_data.get("expire_billing_date", ""),
+            "expire": billing,
+            "end_date": end_date,
         }})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
@@ -391,6 +400,49 @@ def api_tv_play():
         return jsonify({"ok": False, "error": str(e)})
 
 
+@app.route("/api/stats")
+def api_stats():
+    try:
+        c = get_client()
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+    sent = {
+        "api_endpoint": c.api,
+        "user_agent": c.s.headers.get("User-Agent", ""),
+        "x_user_agent": c.s.headers.get("X-User-Agent", ""),
+        "referer": c.s.headers.get("Referer", ""),
+        "token": c.token or "",
+        "portal_url": c.cfg.get("portal_url", ""),
+        "mac": c.cfg.get("mac", ""),
+        "serial": c.cfg.get("serial", ""),
+        "device": c.cfg.get("device", ""),
+        "hw_version": c.cfg.get("hw_version", ""),
+        "image_version": c.cfg.get("image_version", ""),
+        "api_signature": c.cfg.get("api_signature", ""),
+        "cookies": {k: v for k, v in c.s.cookies.items()},
+    }
+    profile = profile_data if isinstance(profile_data, dict) else {}
+    groups = {}
+    # optional extra probes, run only when asked (the "Fetch" action)
+    if req.args.get("extra") == "1":
+        probes = (("account_info", c.account_info), ("modules", c.get_modules),
+                  ("localization", c.get_localization))
+        for label, fn in probes:
+            try:
+                r = fn()
+                groups[label] = r if isinstance(r, dict) else {"value": r}
+            except Exception as ex:
+                groups[label] = {"_error": str(ex)}
+    else:
+        try:
+            ai = c.account_info()
+            if isinstance(ai, dict):
+                groups["account_info"] = ai
+        except Exception:
+            pass
+    return jsonify({"ok": True, "sent": sent, "profile": profile, "groups": groups})
+
+
 @app.route("/api/stream_proxy")
 def api_stream_proxy():
     import re as _re
@@ -407,6 +459,11 @@ def api_stream_proxy():
         is_m3u8 = ".m3u8" in url or "mpegurl" in ct.lower()
         if is_m3u8:
             body = r.text
+            if r.status_code != 200 or "#EXTM3U" not in body:
+                print(f"[proxy] playlist bad: status={r.status_code} ct={ct} "
+                      f"len={len(body)} head={body[:160]!r}", flush=True)
+                return (body or "upstream error", r.status_code if r.status_code != 200 else 502,
+                        {"Access-Control-Allow-Origin": "*"})
             base = url.rsplit("/", 1)[0] + "/"
             def proxy_uri(uri):
                 if not uri.startswith("http"):
@@ -455,12 +512,12 @@ def api_stream_transcode():
     else:
         venc = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-b:v", "4000k"]
     cmd = [
-        ffmpeg, "-hide_banner", "-loglevel", "warning",
+        ffmpeg, "-hide_banner", "-loglevel", "error",
         "-user_agent", _STB_UA,
         "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
         "-allowed_extensions", "ALL",
         "-extension_picky", "0",
-        "-fflags", "nobuffer", "-flags", "low_delay",
+        "-fflags", "nobuffer+discardcorrupt", "-flags", "low_delay",
         "-i", url,
         *venc,
         "-c:a", "aac", "-ac", "2", "-b:a", "128k",
@@ -920,6 +977,26 @@ def api_download_status():
     return jsonify({"ok": True, "downloads": downloads_in_progress})
 
 
+@app.route("/api/download/reveal", methods=["POST"])
+def api_download_reveal():
+    path = (req.json or {}).get("path", "")
+    dl_dir = Path(config.get("download_dir", str(DOWNLOAD_DIR))).resolve()
+    try:
+        target = Path(path).resolve()
+        if dl_dir not in target.parents or not target.exists():
+            return jsonify({"ok": False, "error": "File not found"})
+        sysname = platform.system()
+        if sysname == "Darwin":
+            subprocess.Popen(["open", "-R", str(target)])
+        elif sysname == "Windows":
+            subprocess.Popen(["explorer", "/select,", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(target.parent)])
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
 @app.route("/api/downloads_list")
 def api_downloads_list():
     dl_dir = Path(config.get("download_dir", str(DOWNLOAD_DIR)))
@@ -955,12 +1032,60 @@ def api_portals():
     return jsonify({"ok": True, "portals": summary, "active": config.get("active_portal", 0)})
 
 
+@app.route("/api/portals/test", methods=["POST"])
+def api_portals_test():
+    data = req.json or {}
+    portal = dict(DEFAULT_PORTAL)
+    if config.get("portals"):
+        src = active_portal(config)
+        for k in _DEVICE_PROFILE_KEYS:
+            if src.get(k):
+                portal[k] = src[k]
+    for k in DEFAULT_PORTAL:
+        if k in data and data[k] != "":
+            portal[k] = data[k]
+    if not portal.get("portal_url"):
+        return jsonify({"ok": False, "error": "Portal URL is required"})
+    try:
+        test_client = StalkerClient(portal)
+        prof = test_client.auth()
+    except Exception as e:
+        return jsonify({"ok": False, "error": "Handshake failed: " + str(e)})
+    # handshake passed — now verify actual content access (the real gate)
+    content_ok = False
+    content_err = ""
+    try:
+        cats = test_client.categories()
+        genres = test_client.tv_genres()
+        content_ok = bool(cats) or bool(genres)
+        if not content_ok:
+            content_err = "Connected, but no content is accessible — check the device type / serial."
+    except Exception as ce:
+        content_err = "Connected, but content failed to load — check the device type / serial. (" + str(ce) + ")"
+    return jsonify({
+        "ok": True,
+        "content_ok": content_ok,
+        "content_err": content_err,
+        "profile": {"fname": prof.get("fname", ""), "expire": prof.get("expire_billing_date", "")},
+    })
+
+
+_DEVICE_PROFILE_KEYS = ("serial", "device", "hw_version", "image_version", "api_signature")
+
+
 @app.route("/api/portals", methods=["POST"])
 def api_portals_add():
     data = req.json or {}
     portal = dict(DEFAULT_PORTAL)
+    # inherit the device fingerprint from the current active portal so a second
+    # account on the same reseller/middleware authorizes content out of the box
+    if config.get("portals"):
+        src = active_portal(config)
+        for k in _DEVICE_PROFILE_KEYS:
+            if src.get(k):
+                portal[k] = src[k]
     for k in DEFAULT_PORTAL:
-        if k in data:
+        if k in data and data[k] != "":
             portal[k] = data[k]
     if not portal["name"]:
         portal["name"] = f"Portal {len(config.get('portals', [])) + 1}"

@@ -246,6 +246,15 @@ class StalkerClient:
             "prehash": hashlib.sha1(os.urandom(20)).hexdigest(),
         })
 
+    def account_info(self):
+        return self._call({"type": "account_info", "action": "get_main_info"})
+
+    def get_modules(self):
+        return self._call({"type": "stb", "action": "get_modules"})
+
+    def get_localization(self):
+        return self._call({"type": "stb", "action": "get_localization"})
+
     def categories(self):
         return self._call({"type": "vod", "action": "get_categories"})
 

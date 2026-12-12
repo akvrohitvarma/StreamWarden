@@ -1,0 +1,9 @@
+.skel-list{display:flex;flex-direction:column;gap:6px}
+.skel-card{background:var(--card);border-radius:8px;padding:12px 16px;display:flex;align-items:center;gap:12px;border:1px solid transparent}
+.skel-box{background:linear-gradient(90deg,var(--card-h) 25%,var(--border) 37%,var(--card-h) 63%);background-size:400% 100%;animation:skelShimmer 1.3s ease infinite;border-radius:4px}
+.skel-poster{width:40px;height:56px;flex-shrink:0}
+.skel-lines{flex:1;display:flex;flex-direction:column;gap:8px}
+.skel-line{height:12px}
+.skel-line.short{width:40%}
+.skel-line.mid{width:70%}
+@keyframes skelShimmer{0%{background-position:100% 0}100%{background-position:-100% 0}}

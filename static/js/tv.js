@@ -1,4 +1,4 @@
-import { $, $$, api, post, esc, renderPag } from './utils.js';
+import { $, $$, api, post, esc, renderPag, toast, skeletonList, getPref, setPref } from './utils.js';
 import { state } from './state.js';
 import { isTvFav, toggleFavTv } from './favorites.js';
 import { playInBrowser, stopPlayer } from './player.js';
@@ -22,7 +22,7 @@ export function tvGenreChange() {
 }
 
 export async function loadTv() {
-  $('#tv-list').innerHTML = '<div class="empty">Loading...</div>';
+  $('#tv-list').innerHTML = skeletonList();
   let url = `/api/tv?genre=${state.tvGenre}&page=${state.tvPage}`;
   if (state.tvSearchQuery) url += `&search=${encodeURIComponent(state.tvSearchQuery)}`;
   const r = await api(url);
@@ -46,14 +46,17 @@ export async function loadTv() {
   d.data.forEach(ch => {
     const div = document.createElement('div');
     div.className = 'card';
+    if (state.tvPlayerChannel && String(state.tvPlayerChannel.id) === String(ch.id || '')) {
+      div.classList.add('playing');
+    }
     div.dataset.chId = ch.id || '';
     const isFavCh = isTvFav(ch.id || ch.number || '');
     div.innerHTML = `<div class="ch-num">${esc(String(ch.number || ''))}</div>
       <div class="info"><div class="title">${esc(ch.name || '?')}</div><div class="epg-info" id="epg-${ch.id || ''}"></div></div>
       <div class="actions">
-        <button class="btn-fav ${isFavCh ? 'active' : ''}" data-action="fav-tv">★</button>
-        <button class="btn btn-success btn-sm" data-action="play-tv">▶ Play</button>
-        <button class="btn btn-dim btn-sm" data-action="vlc-tv">VLC</button>
+        <button class="btn-fav ${isFavCh ? 'active' : ''}" data-action="fav-tv" title="${isFavCh ? 'Remove from favorites' : 'Add to favorites'}">★</button>
+        <button class="btn btn-success btn-sm" data-action="play-tv" title="Play in browser">▶ Play</button>
+        <button class="btn btn-dim btn-sm" data-action="vlc-tv" title="Open in VLC">VLC</button>
       </div>`;
     div.querySelector('[data-action="fav-tv"]').addEventListener('click', e => {
       e.stopPropagation();
@@ -70,27 +73,74 @@ export async function loadTv() {
   });
   renderPag('#tv-pag', state.tvPage, state.tvTotalPages, p => { state.tvPage = p; loadTv(); });
   fetchEpgForPage(d.data);
+  renderResume();
+}
+
+window.addEventListener('sw-player-stopped', () => renderResume());
+
+function renderResume() {
+  const ph = $('#tv-panel-placeholder');
+  if (!ph || state.tvPlayerChannel) return;
+  let last = null;
+  try { last = JSON.parse(getPref('lastCh', 'null')); } catch (e) {}
+  if (!last || !last.cmd) {
+    ph.textContent = 'Click a channel to start watching';
+    return;
+  }
+  ph.innerHTML = '<div class="tv-resume">Last watched</div>';
+  const btn = document.createElement('button');
+  btn.className = 'btn btn-accent';
+  btn.textContent = '▶ Resume ' + last.name;
+  btn.addEventListener('click', () => playTvChannel(last.cmd, last.name, last.id));
+  ph.appendChild(btn);
+  const hint = document.createElement('div');
+  hint.className = 'tv-resume-hint';
+  hint.textContent = 'or click any channel on the left';
+  ph.appendChild(hint);
+}
+
+export function channelStep(dir) {
+  const cards = Array.from(document.querySelectorAll('#tv-list .card'));
+  if (!cards.length) return;
+  let idx = cards.findIndex(c => c.classList.contains('playing'));
+  if (idx === -1) idx = dir > 0 ? -1 : cards.length;
+  let next = idx + dir;
+  if (next < 0) next = 0;
+  if (next > cards.length - 1) next = cards.length - 1;
+  const card = cards[next];
+  card.scrollIntoView({ block: 'nearest' });
+  const btn = card.querySelector('[data-action="play-tv"]');
+  if (btn) btn.click();
+}
+
+export function markPlayingChannel(channelId) {
+  $$('#tv-list .card.playing').forEach(c => c.classList.remove('playing'));
+  if (channelId == null) return;
+  const card = document.querySelector(`#tv-list .card[data-ch-id="${channelId}"]`);
+  if (card) card.classList.add('playing');
 }
 
 export async function playTvChannel(cmd, name, channelId) {
   const r = await post('/api/tv_play', {cmd, name});
   if (!r.ok) {
-    alert('Error: ' + (r.error || 'Failed to get stream'));
+    toast(r.error || 'Failed to get stream', 'error');
     return;
   }
   if (r.url) {
-    playInBrowser(r.url, name, channelId);
+    playInBrowser(r.url, name, channelId, cmd);
+    markPlayingChannel(channelId);
+    setPref('lastCh', JSON.stringify({ id: channelId, name, cmd }));
   }
 }
 
-async function playTvVlc(cmd, name) {
+export async function playTvVlc(cmd, name) {
   const r = await post('/api/tv_play', {cmd, name, vlc: true});
   if (!r.ok) {
-    alert('Error: ' + (r.error || 'Failed to get stream'));
+    toast(r.error || 'Failed to get stream', 'error');
     return;
   }
-  if (r.player === 'vlc') return;
-  if (r.player === 'none') alert('VLC path not set. Configure it in Settings.');
+  if (r.player === 'vlc') toast('Opening ' + name + ' in VLC', 'success');
+  if (r.player === 'none') toast('VLC path not set. Configure it in Settings.', 'warn');
 }
 
 export function doTvSearch() {

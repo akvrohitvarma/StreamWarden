@@ -4,13 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StreamWarden</title>
+<script>try{if(localStorage.getItem('sw_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(e){}</script>
 <link rel="stylesheet" href="/static/style.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.7/hls.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mpegts.js/1.7.3/mpegts.min.js"></script>
 </head>
 <body>
 <div id="sidebar">
-  <div class="logo">StreamWarden</div>
+  <div class="logo-row">
+    <div class="logo">StreamWarden</div>
+    <div class="logo-actions">
+      <button class="theme-toggle" id="shortcut-help" title="Keyboard shortcuts (?)" onclick="toggleShortcuts()">⌨</button>
+      <button class="theme-toggle" id="theme-toggle" title="Toggle theme" onclick="toggleTheme()">🌙</button>
+    </div>
+  </div>
   <div class="status" id="conn-status">● Connecting...</div>
   <nav>
     <a href="#" data-page="vod" class="active" onclick="nav('vod')"><span>VOD Library</span></a>
@@ -36,6 +43,11 @@
     <div class="header">
       <h2 id="vod-title">VOD Library</h2>
       <select id="vod-cat" onchange="vodCatChange()"><option value="*">Loading...</option></select>
+      <select id="vod-sort" onchange="vodSortChange()" title="Sort">
+        <option value="added">Recently Added</option>
+        <option value="name">Name (A–Z)</option>
+        <option value="rating">Rating</option>
+      </select>
     </div>
     <div class="content" id="vod-list"></div>
     <div class="pagination" id="vod-pag"></div>
@@ -83,8 +95,8 @@
   <!-- Search -->
   <div class="page" id="page-search">
     <div class="header">
-      <h2>Search VOD</h2>
-      <input type="text" id="search-input" placeholder="Search movies, shows..." onkeydown="if(event.key==='Enter')doSearch()">
+      <h2>Search</h2>
+      <input type="text" id="search-input" placeholder="Search movies, shows & channels..." onkeydown="if(event.key==='Enter')doSearch()">
       <button class="btn btn-accent" onclick="doSearch()">Search</button>
     </div>
     <div class="content" id="search-list"></div>

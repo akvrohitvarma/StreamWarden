@@ -1,4 +1,4 @@
-import { $, api, post, esc } from './utils.js';
+import { $, api, post, esc, openModal } from './utils.js';
 import { loadPortalManager, showAddPortal, loadPortalSwitcher } from './portals.js';
 
 const STB_MODELS = [
@@ -90,6 +90,10 @@ export async function loadSettings(connectFn) {
     <button class="btn btn-accent btn-sm" style="margin-top:10px" id="btn-add-portal-toggle">+ Add Portal</button>
     <div id="portal-add-form"></div>
 
+    <div class="section-title">Diagnostics</div>
+    <div class="hint" style="margin-top:4px;line-height:1.5">Everything the tool sends to and receives from your IPTV provider — raw. The stuff no one usually shows you.</div>
+    <button class="btn btn-dim btn-sm" style="margin-top:6px" id="btn-nerd-stats">📊 Stats for Nerds</button>
+
     <div class="section-title">Configuration File</div>
     <div class="hint" style="margin-top:4px;line-height:1.5">Location of the config file on disk. Change this to store your config in a custom directory (e.g. a synced folder).</div>
     <div class="folder-row" style="margin-top:6px">
@@ -121,9 +125,58 @@ export async function loadSettings(connectFn) {
   $('#btn-reset-settings').addEventListener('click', () => loadSettings(connectFn));
   $('#btn-add-portal-toggle').addEventListener('click', showAddPortal);
   $('#btn-change-config').addEventListener('click', () => changeConfigPath(connectFn));
+  $('#btn-nerd-stats').addEventListener('click', openStats);
   $('#btn-export').addEventListener('click', exportConfig);
   $('#btn-import-trigger').addEventListener('click', () => $('#import-file').click());
   $('#import-file').addEventListener('change', e => importConfig(e.target, connectFn));
+}
+
+function statsTable(obj) {
+  const keys = Object.keys(obj || {});
+  if (!keys.length) return '<div class="stats-na">— nothing returned —</div>';
+  const rows = keys.map(k => {
+    let v = obj[k];
+    if (v === null || v === undefined || v === '') v = '<span class="stats-na">—</span>';
+    else if (typeof v === 'object') v = '<code>' + esc(JSON.stringify(v)) + '</code>';
+    else v = esc(String(v));
+    return `<tr><td class="sk">${esc(k)}</td><td class="sv">${v}</td></tr>`;
+  }).join('');
+  return `<table class="stats-table">${rows}</table>`;
+}
+
+function renderStats(data) {
+  let html = '<div class="modal-title">📊 Stats for Nerds</div><div class="stats-wrap">';
+  html += `<div class="stats-group"><div class="stats-h">Sent to portal</div>${statsTable(data.sent)}</div>`;
+  html += `<div class="stats-group"><div class="stats-h">Account profile (get_profile)</div>${statsTable(data.profile)}</div>`;
+  const groups = data.groups || {};
+  Object.keys(groups).forEach(g => {
+    html += `<div class="stats-group"><div class="stats-h">${esc(g)}</div>${statsTable(groups[g])}</div>`;
+  });
+  html += '</div>';
+  html += '<div class="modal-actions">'
+    + '<button class="btn btn-dim" id="stats-fetch">Fetch extra details</button>'
+    + '<button class="btn btn-accent" id="stats-close">Close</button></div>';
+  return html;
+}
+
+async function openStats() {
+  const m = openModal('<div class="modal-title">📊 Stats for Nerds</div><div class="stats-na">Loading…</div>');
+  m.box.classList.add('stats-modal');
+  const load = async (extra) => {
+    const r = await api('/api/stats' + (extra ? '?extra=1' : ''));
+    if (!r.ok) {
+      m.box.innerHTML = '<div class="modal-title">📊 Stats for Nerds</div>'
+        + `<div class="stats-na">${esc(r.error || 'Not connected to a portal.')}</div>`
+        + '<div class="modal-actions"><button class="btn btn-accent" id="stats-close">Close</button></div>';
+      m.box.querySelector('#stats-close').onclick = m.close;
+      return;
+    }
+    m.box.innerHTML = renderStats(r);
+    const fb = m.box.querySelector('#stats-fetch');
+    if (fb) fb.onclick = () => { fb.disabled = true; fb.textContent = 'Fetching…'; load(true); };
+    m.box.querySelector('#stats-close').onclick = m.close;
+  };
+  load(false);
 }
 
 async function detectDefault(field) {

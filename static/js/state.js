@@ -1,6 +1,6 @@
 export const state = {
   currentPage: 'vod',
-  vodPage: 1, vodTotalPages: 1, vodCat: '*',
+  vodPage: 1, vodTotalPages: 1, vodCat: '*', vodSort: 'added',
   tvPage: 1, tvTotalPages: 1, tvGenre: '*', tvSearchQuery: '',
   searchPage: 1, searchTotalPages: 1, searchQuery: '',
   recentPage: 1, recentTotalPages: 1,

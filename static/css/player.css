@@ -12,7 +12,9 @@
 .tv-panel-info .tp-epg-block .epg-now{color:var(--success);font-weight:600}
 .tv-panel-info .tp-epg-block .epg-next{color:var(--dim)}
 .tv-panel-info .tp-epg-block .epg-loading{color:var(--dim);font-style:italic}
-.tv-panel-placeholder{display:flex;align-items:center;justify-content:center;height:100%;color:var(--dim);font-size:13px;text-align:center;padding:20px}
+.tv-panel-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;height:100%;color:var(--dim);font-size:13px;text-align:center;padding:20px}
+.tv-panel-placeholder .tv-resume{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--dim)}
+.tv-panel-placeholder .tv-resume-hint{font-size:11px;color:var(--dim)}
 .hevc-hint{color:var(--warn, #e8a735);font-size:13px;line-height:1.6}
 
 @media(max-width:900px){

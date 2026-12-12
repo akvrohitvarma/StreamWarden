@@ -1,0 +1,22 @@
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);backdrop-filter:blur(2px);z-index:9998;display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity .18s}
+.modal-backdrop.show{opacity:1}
+.modal-box{background:var(--card);border:1px solid var(--border);border-radius:12px;max-width:460px;width:calc(100% - 40px);padding:22px 24px;box-shadow:0 12px 48px rgba(0,0,0,.4);transform:translateY(8px);transition:transform .18s}
+.modal-backdrop.show .modal-box{transform:translateY(0)}
+.modal-title{font-size:16px;font-weight:700;color:var(--bright);margin-bottom:14px}
+.modal-msg{font-size:13px;color:var(--text);line-height:1.5;margin-bottom:20px}
+.modal-actions{display:flex;justify-content:flex-end;gap:10px}
+.sc-list{display:flex;flex-direction:column;gap:10px}
+.sc-row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.sc-row .sc-desc{font-size:13px;color:var(--text)}
+.sc-keys{display:flex;gap:6px;flex-shrink:0}
+.sc-key{background:var(--input);border:1px solid var(--border);border-radius:5px;padding:3px 9px;font-size:12px;font-weight:600;color:var(--bright);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;min-width:24px;text-align:center}
+.modal-box.stats-modal{max-width:720px;max-height:82vh;display:flex;flex-direction:column}
+.stats-modal .stats-wrap{overflow-y:auto;flex:1;margin:4px 0 14px}
+.stats-group{margin-bottom:16px}
+.stats-h{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--accent);margin-bottom:6px}
+.stats-table{width:100%;border-collapse:collapse;font-size:12px}
+.stats-table td{padding:4px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+.stats-table td.sk{color:var(--dim);white-space:nowrap;width:42%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.stats-table td.sv{color:var(--text);word-break:break-word}
+.stats-table td.sv code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--text)}
+.stats-na{color:var(--dim);font-style:italic;font-size:12px;padding:6px 0}

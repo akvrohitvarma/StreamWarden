@@ -18,7 +18,9 @@
 .portal-form label{display:block;font-size:12px;font-weight:600;color:var(--text);margin-top:8px}
 .portal-form label:first-child{margin-top:0}
 .portal-form input{width:100%;background:var(--input);color:var(--text);border:1px solid var(--border);padding:6px 10px;border-radius:5px;font-size:12px;outline:none;box-sizing:border-box;margin-top:2px}
-.portal-form .pf-actions{display:flex;gap:8px;margin-top:12px}
+.portal-form .pf-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.portal-form .pf-test-result{font-size:11px;margin-top:10px;min-height:14px;word-break:break-word}
+.portal-form label .opt{font-weight:400;color:var(--dim);font-size:11px}
 .portal-list{margin-top:12px}
 .portal-item{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:10px 14px;margin-bottom:6px;display:flex;align-items:center;gap:10px}
 .portal-item.active{border-color:var(--accent)}
